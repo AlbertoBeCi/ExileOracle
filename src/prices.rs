@@ -16,6 +16,13 @@ const EXCHANGE_CATEGORIES: &[&str] = &[
     "Expedition",
     "UncutGems",
     "Ritual",
+    "Delirium",
+    "Breach",
+    "Fragments",
+    "Essences",
+    "SoulCores",
+    "Idols",
+    "Abyss",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +49,9 @@ pub struct PriceCache {
     pub updated_at_iso: String,
     pub rates: CurrencyRates,
     pub items: Vec<PriceItem>,
+    /// Full PoE 2 Exchange catalog (all 13 categories) used for public Stash Tab valuation.
+    #[serde(default)]
+    pub stash_items: Vec<PriceItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +108,8 @@ pub struct PriceDb {
     exact_map: HashMap<String, usize>,
     compact_map: HashMap<String, usize>,
     names_norm: Vec<(String, String, usize)>,
+    stash_exact_map: HashMap<String, usize>,
+    stash_compact_map: HashMap<String, usize>,
 }
 
 impl PriceDb {
@@ -114,12 +126,48 @@ impl PriceDb {
                 names_norm.push((norm, compact, idx));
             }
         }
+        let mut stash_exact_map = HashMap::with_capacity(cache.stash_items.len());
+        let mut stash_compact_map = HashMap::with_capacity(cache.stash_items.len());
+        for (idx, item) in cache.stash_items.iter().enumerate() {
+            let norm = normalize_name(&item.name);
+            if !norm.is_empty() && !stash_exact_map.contains_key(&norm) {
+                let compact = norm.replace(' ', "");
+                stash_exact_map.insert(norm, idx);
+                stash_compact_map.entry(compact).or_insert(idx);
+            }
+        }
         Self {
             cache,
             exact_map,
             compact_map,
             names_norm,
+            stash_exact_map,
+            stash_compact_map,
         }
+    }
+
+    pub fn find_stash_item(&self, query: &str) -> Option<&PriceItem> {
+        let norm = normalize_name(query);
+        if norm.is_empty() {
+            return None;
+        }
+        if !self.cache.stash_items.is_empty() {
+            if let Some(&idx) = self.stash_exact_map.get(&norm) {
+                return self.cache.stash_items.get(idx);
+            }
+            let compact = norm.replace(' ', "");
+            if let Some(&idx) = self.stash_compact_map.get(&compact) {
+                return self.cache.stash_items.get(idx);
+            }
+        }
+        if let Some(&idx) = self.exact_map.get(&norm) {
+            return self.cache.items.get(idx);
+        }
+        let compact = norm.replace(' ', "");
+        if let Some(&idx) = self.compact_map.get(&compact) {
+            return self.cache.items.get(idx);
+        }
+        None
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -288,7 +336,29 @@ fn resolve_league(client: &Client, configured: &str) -> String {
     "Standard".to_string()
 }
 
-fn url_encode(s: &str) -> String {
+pub fn format_div_ex_cha(div: f64, ex: f64, cha: f64) -> String {
+    if div <= 0.0 && ex <= 0.0 && cha <= 0.0 {
+        return "0 div / 0 ex / 0 cha".to_string();
+    }
+    let div_s = if div >= 10.0 {
+        format!("{div:.1}")
+    } else {
+        format!("{div:.2}")
+    };
+    let ex_s = if ex >= 10.0 {
+        format!("{ex:.0}")
+    } else {
+        format!("{ex:.1}")
+    };
+    let cha_s = if cha >= 10.0 {
+        format!("{cha:.0}")
+    } else {
+        format!("{cha:.1}")
+    };
+    format!("{div_s} div / {ex_s} ex / {cha_s} cha")
+}
+
+pub fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -308,6 +378,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
     let encoded_league = url_encode(&league);
 
     let mut dedup: HashMap<String, PriceItem> = HashMap::new();
+    let mut stash_dedup: HashMap<String, PriceItem> = HashMap::new();
     let mut exalted_per_divine = 0.0_f64;
     let mut chaos_per_divine = 0.0_f64;
 
@@ -377,9 +448,6 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
             };
 
             let norm = normalize_name(&meta.name);
-            if !crate::runeshape_items::is_runeshape_item(&norm) {
-                continue;
-            }
             let category = if meta.category.is_empty() {
                 cat.to_string()
             } else {
@@ -396,6 +464,17 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
                 volume_primary_value: line.volume_primary_value,
             };
 
+            match stash_dedup.get(&norm) {
+                Some(existing) if existing.volume_primary_value >= item.volume_primary_value => {}
+                _ => {
+                    stash_dedup.insert(norm.clone(), item.clone());
+                }
+            }
+
+            if !crate::runeshape_items::is_runeshape_item(&norm) {
+                continue;
+            }
+
             match dedup.get(&norm) {
                 Some(existing) if existing.volume_primary_value >= item.volume_primary_value => {}
                 _ => {
@@ -405,24 +484,43 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
         }
     }
 
-    // Ensure Divine Orb is present even if poe.ninja omits the baseline currency from lines
-    let div_norm = normalize_name("Divine Orb");
-    if !dedup.contains_key(&div_norm) && exalted_per_divine > 0.0 {
-        dedup.insert(
-            div_norm,
-            PriceItem {
-                id: "divine".to_string(),
-                name: "Divine Orb".to_string(),
-                category: "Currency".to_string(),
-                divine_value: 1.0,
-                chaos_value: chaos_per_divine,
-                exalted_value: exalted_per_divine,
-                volume_primary_value: 1_000_000.0,
-            },
-        );
+    // Ensure Divine Orb, Exalted Orb, and Chaos Orb exist for baseline stash valuation
+    for (name, id, div_v, ex_v, ch_v) in [
+        ("Divine Orb", "divine", 1.0, exalted_per_divine, chaos_per_divine),
+        (
+            "Exalted Orb",
+            "exalted",
+            if exalted_per_divine > 0.0 { 1.0 / exalted_per_divine } else { 0.0 },
+            1.0,
+            if exalted_per_divine > 0.0 { chaos_per_divine / exalted_per_divine } else { 0.0 },
+        ),
+        (
+            "Chaos Orb",
+            "chaos",
+            if chaos_per_divine > 0.0 { 1.0 / chaos_per_divine } else { 0.0 },
+            if chaos_per_divine > 0.0 { exalted_per_divine / chaos_per_divine } else { 0.0 },
+            1.0,
+        ),
+    ] {
+        let knorm = normalize_name(name);
+        let baseline = PriceItem {
+            id: id.to_string(),
+            name: name.to_string(),
+            category: "Currency".to_string(),
+            divine_value: div_v,
+            chaos_value: ch_v,
+            exalted_value: ex_v,
+            volume_primary_value: 1_000_000.0,
+        };
+        if !stash_dedup.contains_key(&knorm) && ex_v > 0.0 {
+            stash_dedup.insert(knorm.clone(), baseline.clone());
+        }
+        if id == "divine" && !dedup.contains_key(&knorm) && exalted_per_divine > 0.0 {
+            dedup.insert(knorm, baseline);
+        }
     }
 
-    if dedup.is_empty() {
+    if dedup.is_empty() && stash_dedup.is_empty() {
         return Err(format!(
             "No items returned from poe.ninja for league '{league}'"
         ));
@@ -430,6 +528,8 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
 
     let mut items: Vec<PriceItem> = dedup.into_values().collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut stash_items: Vec<PriceItem> = stash_dedup.into_values().collect();
+    stash_items.sort_by(|a, b| a.name.cmp(&b.name));
 
     let now = Utc::now();
     let cache = PriceCache {
@@ -441,6 +541,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
             chaos_per_divine,
         },
         items,
+        stash_items,
     };
 
     let tmp_path = cache_path.with_extension("json.tmp");
@@ -476,6 +577,15 @@ mod tests {
                 exalted_value: 1.7,
                 volume_primary_value: 50.0,
             }],
+            stash_items: vec![PriceItem {
+                id: "exalted".into(),
+                name: "Exalted Orb".into(),
+                category: "Currency".into(),
+                divine_value: 1.0 / 150.0,
+                chaos_value: 25.0 / 150.0,
+                exalted_value: 1.0,
+                volume_primary_value: 1000.0,
+            }],
         };
         PriceDb::from_cache(cache)
     }
@@ -495,5 +605,8 @@ mod tests {
         assert_eq!(format_price(1.25, 190.0, 31.0, "exalted"), "1.25 div (190 ex)");
         assert_eq!(format_price(0.05, 5.3, 0.9, "exalted"), "5.3 ex (0.9 c)");
         assert_eq!(format_price(0.0, 0.01, 0.0, "exalted"), "< 0.05 ex");
+        assert_eq!(format_div_ex_cha(2.2, 330.0, 55.0), "2.20 div / 330 ex / 55 cha");
+        assert_eq!(format_div_ex_cha(0.0, 0.0, 0.0), "0 div / 0 ex / 0 cha");
+        assert_eq!(format_div_ex_cha(12.34, 1851.0, 308.5), "12.3 div / 1851 ex / 308 cha");
     }
 }

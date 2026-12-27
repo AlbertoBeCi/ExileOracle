@@ -389,6 +389,7 @@ mod tests {
                     volume_primary_value: 1000.0,
                 },
             ],
+            stash_items: vec![],
         };
         PriceDb::from_cache(cache)
     }

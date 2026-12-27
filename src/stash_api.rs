@@ -1,0 +1,772 @@
+//! Public PoE 2 Stash Tab valuation using GGG's official public Trade 2 API
+//! (`/api/trade2/search/poe2/{league}` + `/api/trade2/fetch/{ids}?query={queryId}`)
+//! combined with `poe.ninja` prices cached in `PriceDb`.
+//!
+//! No OAuth credentials, passwords, or `POESESSID` cookies are used.
+
+use crate::prices::{format_div_ex_cha, url_encode, PriceDb};
+use reqwest::blocking::Client;
+use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::thread;
+use std::time::Duration;
+
+const TRADE_USER_AGENT: &str = "RunePOE2/0.5.0 (contact: github.com/AlbertoBeCi/RunePOE2)";
+const FETCH_CHUNK_SIZE: usize = 10;
+const MAX_FETCH_IDS_PER_SEARCH: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitRule {
+    pub limit: u32,
+    pub window_secs: u64,
+    pub penalty_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitState {
+    pub count: u32,
+    pub window_secs: u64,
+    pub active_timeout_secs: u64,
+}
+
+/// Parses GGG headers like `5:10:60,15:60:300` into `(limit, window, penalty)` tuples.
+pub fn parse_rate_limit_header(header: &str) -> Vec<RateLimitRule> {
+    header
+        .split(',')
+        .filter_map(|part| {
+            let mut it = part.trim().split(':');
+            let limit = it.next()?.parse::<u32>().ok()?;
+            let window_secs = it.next()?.parse::<u64>().ok()?;
+            let penalty_secs = it.next()?.parse::<u64>().ok()?;
+            Some(RateLimitRule {
+                limit,
+                window_secs,
+                penalty_secs,
+            })
+        })
+        .collect()
+}
+
+/// Parses GGG state headers like `1:10:0,1:60:0`.
+pub fn parse_rate_limit_state(header: &str) -> Vec<RateLimitState> {
+    header
+        .split(',')
+        .filter_map(|part| {
+            let mut it = part.trim().split(':');
+            let count = it.next()?.parse::<u32>().ok()?;
+            let window_secs = it.next()?.parse::<u64>().ok()?;
+            let active_timeout_secs = it.next()?.parse::<u64>().ok()?;
+            Some(RateLimitState {
+                count,
+                window_secs,
+                active_timeout_secs,
+            })
+        })
+        .collect()
+}
+
+/// Computes how many seconds to wait before the next request to avoid a `429` lockout.
+pub fn recommended_wait_secs(headers: &HeaderMap) -> u64 {
+    let rules = headers
+        .get("x-rate-limit-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_rate_limit_header)
+        .unwrap_or_default();
+    let states = headers
+        .get("x-rate-limit-ip-state")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_rate_limit_state)
+        .unwrap_or_default();
+
+    let mut wait = 0u64;
+    for rule in &rules {
+        let Some(state) = states.iter().find(|s| s.window_secs == rule.window_secs) else {
+            continue;
+        };
+        if state.active_timeout_secs > 0 {
+            wait = wait.max(state.active_timeout_secs);
+        } else if rule.limit > 0 {
+            let safe_cap = rule.limit.saturating_sub(1).max(1);
+            if state.count >= safe_cap {
+                // Stay 1 request below the burst cap to avoid hitting 429
+                wait = wait.max(rule.window_secs.min(12));
+            }
+        }
+    }
+    wait
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct StashItem {
+    pub listing_id: String,
+    pub name: String,
+    pub base_type: String,
+    pub rarity: String,
+    pub stack_size: u32,
+    pub stash_name: String,
+    pub x: u32,
+    pub y: u32,
+    pub has_price: bool,
+    pub total_div: f64,
+    pub total_ex: f64,
+    pub total_cha: f64,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct StashValuation {
+    pub account_name: String,
+    pub tab_filter: String,
+    pub league: String,
+    pub items: Vec<StashItem>,
+    pub total_div: f64,
+    pub total_ex: f64,
+    pub total_cha: f64,
+    pub priced_count: usize,
+    pub unpriced_count: usize,
+    pub rare_count: usize,
+    pub total_account_unpriced: usize,
+    pub truncated: bool,
+}
+
+impl StashValuation {
+    pub fn total_formatted(&self) -> String {
+        format_div_ex_cha(self.total_div, self.total_ex, self.total_cha)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SearchPayload<'a> {
+    query: SearchQuery<'a>,
+    sort: SearchSort<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchQuery<'a> {
+    status: OptionValue<'a>,
+    filters: SearchFilters<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchFilters<'a> {
+    trade_filters: TradeFiltersWrap<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct TradeFiltersWrap<'a> {
+    filters: TradeFiltersInner<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct TradeFiltersInner<'a> {
+    account: InputValue<'a>,
+    sale_type: OptionValue<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct OptionValue<'a> {
+    option: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct InputValue<'a> {
+    input: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchSort<'a> {
+    indexed: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    id: String,
+    #[serde(default)]
+    result: Vec<String>,
+    #[serde(default)]
+    total: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchResponse {
+    #[serde(default)]
+    result: Vec<FetchEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchEntry {
+    id: String,
+    #[serde(default)]
+    gone: Option<bool>,
+    item: Option<FetchItem>,
+    listing: Option<FetchListing>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchItem {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "typeLine", default)]
+    type_line: String,
+    #[serde(rename = "baseType", default)]
+    base_type: String,
+    #[serde(default)]
+    rarity: String,
+    #[serde(rename = "stackSize", default)]
+    stack_size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchListing {
+    stash: Option<FetchStash>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchStash {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    x: u32,
+    #[serde(default)]
+    y: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawStashEntry {
+    pub listing_id: String,
+    pub display_name: String,
+    pub name: String,
+    pub type_line: String,
+    pub base_type: String,
+    pub rarity: String,
+    pub stack_size: u32,
+    pub stash_name: String,
+    pub x: u32,
+    pub y: u32,
+}
+
+fn clean_item_label(raw: &str) -> String {
+    raw.trim()
+        .strip_prefix("Superior ")
+        .unwrap_or(raw.trim())
+        .to_string()
+}
+
+fn lookup_price<'a>(db: &'a PriceDb, entry: &RawStashEntry) -> Option<&'a crate::prices::PriceItem> {
+    let candidates = [
+        entry.name.as_str(),
+        entry.type_line.as_str(),
+        entry.base_type.as_str(),
+    ];
+    for c in candidates {
+        let cleaned = clean_item_label(c);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(p) = db.find_stash_item(&cleaned) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Values a list of raw Trade 2 entries filtered by `tab_filter` (empty = all tabs).
+pub fn value_entries(
+    entries: &[RawStashEntry],
+    account_name: &str,
+    tab_filter: &str,
+    league: &str,
+    total_account_unpriced: usize,
+    truncated: bool,
+    db: &PriceDb,
+) -> StashValuation {
+    let filter_norm = tab_filter.trim().to_lowercase();
+    let mut seen_ids = HashSet::new();
+    let mut items = Vec::new();
+    let mut total_div = 0.0_f64;
+    let mut total_ex = 0.0_f64;
+    let mut total_cha = 0.0_f64;
+    let mut priced_count = 0usize;
+    let mut unpriced_count = 0usize;
+    let mut rare_count = 0usize;
+
+    for e in entries {
+        if !seen_ids.insert(e.listing_id.as_str()) {
+            continue;
+        }
+        if !filter_norm.is_empty() && e.stash_name.trim().to_lowercase() != filter_norm {
+            continue;
+        }
+        let qty = e.stack_size.max(1);
+        let is_rare = e.rarity.eq_ignore_ascii_case("rare");
+        let (has_price, div, ex, cha) = if is_rare {
+            rare_count += 1;
+            (false, 0.0, 0.0, 0.0)
+        } else if let Some(p) = lookup_price(db, e) {
+            let q = qty as f64;
+            (true, p.divine_value * q, p.exalted_value * q, p.chaos_value * q)
+        } else {
+            (false, 0.0, 0.0, 0.0)
+        };
+
+        if has_price {
+            priced_count += 1;
+            total_div += div;
+            total_ex += ex;
+            total_cha += cha;
+        } else {
+            unpriced_count += 1;
+        }
+
+        items.push(StashItem {
+            listing_id: e.listing_id.clone(),
+            name: e.display_name.clone(),
+            base_type: e.base_type.clone(),
+            rarity: e.rarity.clone(),
+            stack_size: qty,
+            stash_name: e.stash_name.clone(),
+            x: e.x,
+            y: e.y,
+            has_price,
+            total_div: div,
+            total_ex: ex,
+            total_cha: cha,
+        });
+    }
+
+    // Sort priced items highest-value first; unpriced items grouped at bottom
+    items.sort_by(|a, b| {
+        b.has_price
+            .cmp(&a.has_price)
+            .then_with(|| b.total_ex.total_cmp(&a.total_ex))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    StashValuation {
+        account_name: account_name.trim().to_string(),
+        tab_filter: tab_filter.trim().to_string(),
+        league: league.to_string(),
+        items,
+        total_div,
+        total_ex,
+        total_cha,
+        priced_count,
+        unpriced_count,
+        rare_count,
+        total_account_unpriced,
+        truncated,
+    }
+}
+
+fn build_client() -> Result<Client, String> {
+    Client::builder()
+        .user_agent(TRADE_USER_AGENT)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Error creando cliente HTTP: {e}"))
+}
+
+fn post_search(
+    client: &Client,
+    league: &str,
+    account_name: &str,
+    order: &str,
+) -> Result<(SearchResponse, u64), String> {
+    let url = format!(
+        "https://www.pathofexile.com/api/trade2/search/poe2/{}",
+        url_encode(league)
+    );
+    let payload = SearchPayload {
+        query: SearchQuery {
+            status: OptionValue { option: "any" },
+            filters: SearchFilters {
+                trade_filters: TradeFiltersWrap {
+                    filters: TradeFiltersInner {
+                        account: InputValue {
+                            input: account_name.trim(),
+                        },
+                        sale_type: OptionValue { option: "unpriced" },
+                    },
+                },
+            },
+        },
+        sort: SearchSort { indexed: order },
+    };
+
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/json")
+        .json(&payload)
+        .send()
+        .map_err(|e| format!("Error consultando Trade 2: {e}"))?;
+
+    let status = resp.status();
+    let wait = recommended_wait_secs(resp.headers());
+    if status.as_u16() == 429 {
+        let retry = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(wait.max(30));
+        return Err(format!(
+            "Rate limit de Trade 2 alcanzado (429). Espera {retry}s y vuelve a intentarlo."
+        ));
+    }
+    if status.as_u16() == 400 {
+        return Err(
+            "Trade 2 rechazó la consulta (HTTP 400). Revisa el formato Nombre#1234 y la liga."
+                .to_string(),
+        );
+    }
+    if !status.is_success() {
+        return Err(format!("Trade 2 devolvió HTTP {status}"));
+    }
+    let parsed: SearchResponse = resp
+        .json()
+        .map_err(|e| format!("Respuesta inválida de Trade 2 (search): {e}"))?;
+    Ok((parsed, wait))
+}
+
+fn fetch_batch(
+    client: &Client,
+    query_id: &str,
+    ids: &[String],
+) -> Result<(Vec<RawStashEntry>, u64), String> {
+    let url = format!(
+        "https://www.pathofexile.com/api/trade2/fetch/{}?query={}",
+        ids.join(","),
+        url_encode(query_id)
+    );
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .map_err(|e| format!("Error descargando ítems de Trade 2: {e}"))?;
+
+    let status = resp.status();
+    let wait = recommended_wait_secs(resp.headers());
+    if status.as_u16() == 429 {
+        return Err(
+            "Rate limit de Trade 2 alcanzado (429) al leer ítems. Espera unos segundos."
+                .to_string(),
+        );
+    }
+    if !status.is_success() {
+        return Err(format!("Trade 2 fetch devolvió HTTP {status}"));
+    }
+    let parsed: FetchResponse = resp
+        .json()
+        .map_err(|e| format!("Respuesta inválida de Trade 2 (fetch): {e}"))?;
+
+    let mut out = Vec::new();
+    for entry in parsed.result {
+        if entry.gone == Some(true) {
+            continue;
+        }
+        let (Some(item), Some(listing)) = (entry.item, entry.listing) else {
+            continue;
+        };
+        let Some(stash) = listing.stash else {
+            continue;
+        };
+        let display_name = if !item.name.trim().is_empty() {
+            item.name.trim().to_string()
+        } else if !item.type_line.trim().is_empty() {
+            item.type_line.trim().to_string()
+        } else {
+            item.base_type.trim().to_string()
+        };
+        out.push(RawStashEntry {
+            listing_id: entry.id,
+            display_name,
+            name: item.name,
+            type_line: item.type_line,
+            base_type: item.base_type,
+            rarity: item.rarity,
+            stack_size: item.stack_size.unwrap_or(1).max(1),
+            stash_name: stash.name,
+            x: stash.x,
+            y: stash.y,
+        });
+    }
+    Ok((out, wait))
+}
+
+/// Queries public unpriced listings for `account_name` in `league` and values items in `tab_name`.
+pub fn fetch_and_value_stash(
+    account_name: &str,
+    tab_name: &str,
+    league: &str,
+    db: &PriceDb,
+) -> Result<StashValuation, String> {
+    let acct = account_name.trim();
+    if acct.is_empty() {
+        return Err("Configura tu cuenta PoE 2 (Nombre#1234) en la pestaña Ajustes.".to_string());
+    }
+    if !acct.contains('#') {
+        return Err(format!(
+            "La cuenta \"{acct}\" no incluye #número. Usa el formato Nombre#1234."
+        ));
+    }
+    let client = build_client()?;
+
+    // 1) Newest listings (up to 50 IDs)
+    let (newest, search_wait) = post_search(&client, league, acct, "desc")?;
+    let total_account_unpriced = newest.total;
+    if newest.result.is_empty() {
+        return Ok(value_entries(&[], acct, tab_filter_or_empty(tab_name), league, 0, false, db));
+    }
+
+    let mut entries = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for id in &newest.result {
+        seen_ids.insert(id.clone());
+    }
+
+    let fetch_ids = |query_id: &str, ids: &[String], acc: &mut Vec<RawStashEntry>| -> Result<(), String> {
+        for chunk in ids.iter().take(MAX_FETCH_IDS_PER_SEARCH).cloned().collect::<Vec<_>>().chunks(FETCH_CHUNK_SIZE) {
+            let (batch, wait) = fetch_batch(&client, query_id, chunk)?;
+            acc.extend(batch);
+            if wait > 0 {
+                thread::sleep(Duration::from_secs(wait.min(6)));
+            } else {
+                thread::sleep(Duration::from_millis(350));
+            }
+        }
+        Ok(())
+    };
+
+    fetch_ids(&newest.id, &newest.result, &mut entries)?;
+
+    // 2) If there are more than 50 unpriced listings, pull the oldest 50 as well (covers up to 100)
+    let mut truncated = total_account_unpriced > 100;
+    if total_account_unpriced > newest.result.len() {
+        if search_wait > 0 {
+            thread::sleep(Duration::from_secs(search_wait.min(10)));
+        } else {
+            thread::sleep(Duration::from_millis(900));
+        }
+        let (oldest, _) = post_search(&client, league, acct, "asc")?;
+        let extra_ids: Vec<String> = oldest
+            .result
+            .into_iter()
+            .filter(|id| seen_ids.insert(id.clone()))
+            .collect();
+        if !extra_ids.is_empty() {
+            fetch_ids(&oldest.id, &extra_ids, &mut entries)?;
+        }
+        truncated = total_account_unpriced > seen_ids.len();
+    }
+
+    Ok(value_entries(
+        &entries,
+        acct,
+        tab_name,
+        league,
+        total_account_unpriced,
+        truncated,
+        db,
+    ))
+}
+
+fn tab_filter_or_empty(s: &str) -> &str {
+    s.trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prices::{CurrencyRates, PriceCache, PriceItem};
+
+    fn sample_db() -> PriceDb {
+        PriceDb::from_cache(PriceCache {
+            league: "Conquerors of Wraeclast".into(),
+            updated_at_unix: 0,
+            updated_at_iso: "2026-01-01T00:00:00Z".into(),
+            rates: CurrencyRates {
+                exalted_per_divine: 150.0,
+                chaos_per_divine: 25.0,
+            },
+            items: vec![],
+            stash_items: vec![
+                PriceItem {
+                    id: "exalted".into(),
+                    name: "Exalted Orb".into(),
+                    category: "Currency".into(),
+                    divine_value: 1.0 / 150.0,
+                    chaos_value: 25.0 / 150.0,
+                    exalted_value: 1.0,
+                    volume_primary_value: 1000.0,
+                },
+                PriceItem {
+                    id: "divine".into(),
+                    name: "Divine Orb".into(),
+                    category: "Currency".into(),
+                    divine_value: 1.0,
+                    chaos_value: 25.0,
+                    exalted_value: 150.0,
+                    volume_primary_value: 1000.0,
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn test_parse_rate_limit_headers_and_wait() {
+        let rules = parse_rate_limit_header("5:10:60,15:60:300,30:300:1800");
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].limit, 5);
+        assert_eq!(rules[0].window_secs, 10);
+        assert_eq!(rules[2].penalty_secs, 1800);
+
+        let states = parse_rate_limit_state("4:10:0,2:60:0");
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0].count, 4);
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("x-rate-limit-ip", "5:10:60,15:60:300".parse().unwrap());
+        hdrs.insert("x-rate-limit-ip-state", "4:10:0,2:60:0".parse().unwrap());
+        assert_eq!(recommended_wait_secs(&hdrs), 10);
+    }
+
+    #[test]
+    fn test_value_entries_filters_tab_dedups_and_sums_div_ex_cha() {
+        let db = sample_db();
+        let raw = vec![
+            RawStashEntry {
+                listing_id: "1".into(),
+                display_name: "Divine Orb".into(),
+                name: "".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 2,
+                stash_name: "RunePoe".into(),
+                x: 0,
+                y: 0,
+            },
+            // Duplicate listing id must be ignored
+            RawStashEntry {
+                listing_id: "1".into(),
+                display_name: "Divine Orb".into(),
+                name: "".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 2,
+                stash_name: "RunePoe".into(),
+                x: 0,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "2".into(),
+                display_name: "Exalted Orb".into(),
+                name: "".into(),
+                type_line: "Exalted Orb".into(),
+                base_type: "Exalted Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 30,
+                stash_name: "runepoe".into(),
+                x: 1,
+                y: 0,
+            },
+            // Wrong tab must be filtered out
+            RawStashEntry {
+                listing_id: "3".into(),
+                display_name: "Divine Orb".into(),
+                name: "".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 10,
+                stash_name: "OtherTab".into(),
+                x: 2,
+                y: 0,
+            },
+            // Rare item counted as unpriced rare
+            RawStashEntry {
+                listing_id: "4".into(),
+                display_name: "Dread Coil".into(),
+                name: "Dread Coil".into(),
+                type_line: "Ruby Ring".into(),
+                base_type: "Ruby Ring".into(),
+                rarity: "Rare".into(),
+                stack_size: 1,
+                stash_name: "runepoe".into(),
+                x: 3,
+                y: 0,
+            },
+        ];
+
+        let val = value_entries(&raw, "Test#1234", "runepoe", "Conquerors of Wraeclast", 4, false, &db);
+        assert_eq!(val.items.len(), 3);
+        assert_eq!(val.priced_count, 2);
+        assert_eq!(val.unpriced_count, 1);
+        assert_eq!(val.rare_count, 1);
+        assert!((val.total_div - 2.2).abs() < 1e-6);
+        assert!((val.total_ex - 330.0).abs() < 1e-6);
+        assert!((val.total_cha - 55.0).abs() < 1e-6);
+        assert_eq!(val.total_formatted(), "2.20 div / 330 ex / 55 cha");
+        assert_eq!(val.items[0].name, "Divine Orb"); // sorted highest first
+    }
+
+    #[test]
+    fn test_rate_limit_window_match_and_limit_one() {
+        let mut hdrs = HeaderMap::new();
+        // Deliberately reversed order in state header
+        hdrs.insert("x-rate-limit-ip", "1:5:60,5:10:60".parse().unwrap());
+        hdrs.insert("x-rate-limit-ip-state", "4:10:0,0:5:0".parse().unwrap());
+        assert_eq!(recommended_wait_secs(&hdrs), 10);
+
+        // Active timeout takes priority
+        let mut hdrs2 = HeaderMap::new();
+        hdrs2.insert("x-rate-limit-ip", "5:10:60".parse().unwrap());
+        hdrs2.insert("x-rate-limit-ip-state", "5:10:42".parse().unwrap());
+        assert_eq!(recommended_wait_secs(&hdrs2), 42);
+    }
+
+    #[test]
+    fn test_empty_tab_filter_includes_all_and_strips_superior() {
+        let db = sample_db();
+        let raw = vec![
+            RawStashEntry {
+                listing_id: "10".into(),
+                display_name: "Superior Exalted Orb".into(),
+                name: "".into(),
+                type_line: "Superior Exalted Orb".into(),
+                base_type: "Exalted Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 10,
+                stash_name: "Dump1".into(),
+                x: 0,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "11".into(),
+                display_name: "Divine Orb".into(),
+                name: "".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 1,
+                stash_name: "Dump2".into(),
+                x: 0,
+                y: 0,
+            },
+        ];
+        let val = value_entries(&raw, "Test#1234", "", "Conquerors of Wraeclast", 2, false, &db);
+        assert_eq!(val.items.len(), 2);
+        assert_eq!(val.priced_count, 2);
+        assert!((val.total_ex - 160.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_missing_discriminator_rejected() {
+        let db = sample_db();
+        let err = fetch_and_value_stash("SoloNombre", "runepoe", "Standard", &db).unwrap_err();
+        assert!(err.contains('#'));
+    }
+}

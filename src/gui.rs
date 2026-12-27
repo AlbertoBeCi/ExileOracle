@@ -14,14 +14,16 @@ use windows::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL,
     FW_SEMIBOLD, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+    WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -43,6 +45,9 @@ const C_GOLD_FILL: (u8, u8, u8) = (54, 44, 22);
 const C_CYAN: (u8, u8, u8) = (90, 200, 232);
 const C_CYAN_BRIGHT: (u8, u8, u8) = (160, 234, 255);
 const C_CYAN_FILL: (u8, u8, u8) = (18, 44, 56);
+const C_JADE: (u8, u8, u8) = (108, 212, 154);
+const C_JADE_BRIGHT: (u8, u8, u8) = (168, 236, 196);
+const C_JADE_FILL: (u8, u8, u8) = (20, 48, 34);
 const C_TEXT: (u8, u8, u8) = (234, 230, 221);
 const C_TEXT_SOFT: (u8, u8, u8) = (196, 191, 180);
 const C_TEXT_MUTED: (u8, u8, u8) = (155, 150, 140);
@@ -103,10 +108,12 @@ static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
 static LIST_SCROLL: Mutex<usize> = Mutex::new(0);
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
+static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None); // 0 = account_name, 1 = stash_tab_name
 
-// Header mechanic switch: Runas | Templo (aligned flush to x=620)
-const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (440, 20, 526, 46);
-const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (530, 20, 616, 46);
+// Header mechanic switch: Runas | Templo | Alijo (aligned flush to x=620)
+const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (374, 20, 452, 46);
+const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (456, 20, 534, 46);
+const MODE_ALIJO_RECT: (i32, i32, i32, i32) = (538, 20, 616, 46);
 
 // Action bar: 1 primary CTA + 2 quiet utility buttons (aligned flush to x=20..620)
 const ACTION_RECTS: [(i32, i32, i32, i32); 3] = [
@@ -120,16 +127,18 @@ const TAB_RECTS: [(i32, i32, i32, i32); 4] = [
     (20, 190, 108, 222),  // 3: Resumen
     (116, 190, 204, 222), // 4: Rumores
     (212, 190, 290, 222), // 5: Templo
-    (298, 190, 370, 222), // 6: Teclas
+    (298, 190, 382, 222), // 6: Ajustes
 ];
 
-// Hotkeys tab buttons
+// Ajustes tab buttons & text fields
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
-    (406, 272, 594, 306),
-    (406, 320, 594, 354),
-    (406, 368, 594, 402),
+    (406, 268, 594, 298),
+    (406, 306, 594, 336),
+    (406, 344, 594, 374),
 ];
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (34, 424, 314, 458);
+const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (186, 398, 460, 428);
+const FIELD_TAB_RECT: (i32, i32, i32, i32) = (186, 436, 460, 466);
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (470, 436, 594, 466);
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -261,6 +270,9 @@ fn hit_button(x: i32, y: i32) -> Option<usize> {
     if in_rect(x, y, MODE_TEMPLO_RECT) {
         return Some(31);
     }
+    if in_rect(x, y, MODE_ALIJO_RECT) {
+        return Some(32);
+    }
     for (idx, &r) in ACTION_RECTS.iter().enumerate() {
         if in_rect(x, y, r) {
             return Some(idx);
@@ -277,6 +289,12 @@ fn hit_button(x: i32, y: i32) -> Option<usize> {
                 return Some(10 + idx);
             }
         }
+        if in_rect(x, y, FIELD_ACCOUNT_RECT) {
+            return Some(40);
+        }
+        if in_rect(x, y, FIELD_TAB_RECT) {
+            return Some(41);
+        }
         if in_rect(x, y, HOTKEY_RESET_RECT) {
             return Some(20);
         }
@@ -284,17 +302,74 @@ fn hit_button(x: i32, y: i32) -> Option<usize> {
     None
 }
 
+unsafe fn read_clipboard_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    if OpenClipboard(None).is_err() {
+        return None;
+    }
+    let result = (|| {
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
+        let ptr = GlobalLock(hmem) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 && len < 128 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let text = String::from_utf16_lossy(slice);
+        let _ = GlobalUnlock(hmem);
+        Some(text)
+    })();
+    let _ = CloseClipboard();
+    result
+}
+
+fn mutate_active_field<F: FnOnce(&mut String)>(f: F) {
+    let Some(field) = *EDITING_FIELD.lock().unwrap() else {
+        return;
+    };
+    if let Ok(guard) = GUI_SHARED.lock() {
+        if let Some(shared) = guard.as_ref() {
+            let mut cfg = shared.config.lock().unwrap();
+            let target = if field == 0 {
+                &mut cfg.account_name
+            } else {
+                &mut cfg.stash_tab_name
+            };
+            f(target);
+            let _ = cfg.save();
+        }
+    }
+    notify_gui_update();
+}
+
 fn cancel_capture_if_active() {
     *PENDING_MOD_VK.lock().unwrap() = None;
+    let was_editing = {
+        let mut ed = EDITING_FIELD.lock().unwrap();
+        let w = ed.is_some();
+        *ed = None;
+        w
+    };
     let mut cap = CAPTURING_SLOT.lock().unwrap();
-    if cap.is_some() {
+    let was_cap = cap.is_some();
+    if was_cap {
         *cap = None;
+    }
+    if was_cap || was_editing {
         crate::overlay::notify_reload_hotkeys();
     }
 }
 
 pub fn capturing_slot() -> Option<usize> {
     *CAPTURING_SLOT.lock().unwrap()
+}
+
+pub fn is_editing_text() -> bool {
+    EDITING_FIELD.lock().unwrap().is_some()
 }
 
 pub fn complete_external_capture(name: String) {
@@ -461,8 +536,15 @@ unsafe extern "system" fn gui_wnd_proc(
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             10..=12 => {
+                                *EDITING_FIELD.lock().unwrap() = None;
                                 let slot = idx - 10;
                                 *CAPTURING_SLOT.lock().unwrap() = Some(slot);
+                                crate::overlay::notify_suspend_hotkeys();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            40 | 41 => {
+                                cancel_capture_if_active();
+                                *EDITING_FIELD.lock().unwrap() = Some(idx - 40);
                                 crate::overlay::notify_suspend_hotkeys();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -489,19 +571,23 @@ unsafe extern "system" fn gui_wnd_proc(
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
-                            30 | 31 => {
+                            30 | 31 | 32 => {
                                 cancel_capture_if_active();
-                                let new_mode = if idx == 30 { "expedition" } else { "temple" };
+                                let new_mode = match idx {
+                                    31 => "temple",
+                                    32 => "stash",
+                                    _ => "expedition",
+                                };
                                 {
                                     let mut cfg = shared.config.lock().unwrap();
                                     cfg.scan_mode = new_mode.to_string();
                                     let _ = cfg.save();
                                 }
                                 crate::overlay::clear_overlay();
-                                let (label, msg) = if idx == 30 {
-                                    ("Modo Runas activo", "Cambiado a modo Runas")
-                                } else {
-                                    ("Modo Templo Vaal activo", "Cambiado a modo Templo Vaal")
+                                let (label, msg) = match idx {
+                                    31 => ("Modo Templo Vaal activo", "Cambiado a modo Templo Vaal"),
+                                    32 => ("Modo Alijo público activo", "Cambiado a modo Alijo (Trade 2)"),
+                                    _ => ("Modo Runas activo", "Cambiado a modo Runas"),
                                 };
                                 set_status_and_log(
                                     &shared.state,
@@ -520,7 +606,49 @@ unsafe extern "system" fn gui_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_CHAR => {
+            if EDITING_FIELD.lock().unwrap().is_some() {
+                let code = wparam.0 as u32;
+                if code == 8 {
+                    mutate_active_field(|s| {
+                        s.pop();
+                    });
+                    return LRESULT(0);
+                } else if code == 13 || code == 27 {
+                    *EDITING_FIELD.lock().unwrap() = None;
+                    crate::overlay::notify_reload_hotkeys();
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                } else if code == 22 {
+                    // Ctrl+V paste
+                    if let Some(clip) = read_clipboard_text() {
+                        let clean: String = clip
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(64)
+                            .collect();
+                        mutate_active_field(|s| {
+                            *s = clean.trim().to_string();
+                        });
+                    }
+                    return LRESULT(0);
+                } else if let Some(ch) = char::from_u32(code) {
+                    if !ch.is_control() {
+                        mutate_active_field(|s| {
+                            if s.chars().count() < 64 {
+                                s.push(ch);
+                            }
+                        });
+                        return LRESULT(0);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if EDITING_FIELD.lock().unwrap().is_some() {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let slot_opt = *CAPTURING_SLOT.lock().unwrap();
             if let Some(slot) = slot_opt {
                 let vk = wparam.0 as u32;
@@ -718,17 +846,37 @@ unsafe fn paint_gui(hwnd: HWND) {
             .as_ref()
             .and_then(|s| s.state.lock().ok().map(|st| st.clone()))
     };
-    let is_temple_mode = {
+    let scan_mode = {
         let guard = GUI_SHARED.lock().unwrap();
         guard
             .as_ref()
-            .and_then(|s| s.config.lock().ok().map(|c| c.scan_mode == "temple"))
-            .unwrap_or(false)
+            .and_then(|s| s.config.lock().ok().map(|c| c.scan_mode.clone()))
+            .unwrap_or_else(|| "expedition".to_string())
     };
+    let is_temple_mode = scan_mode == "temple";
+    let is_stash_mode = scan_mode == "stash";
     let hover = *HOVER_BTN.lock().unwrap();
-    let accent = if is_temple_mode { C_CYAN } else { C_GOLD };
-    let accent_bright = if is_temple_mode { C_CYAN_BRIGHT } else { C_GOLD_BRIGHT };
-    let accent_fill = if is_temple_mode { C_CYAN_FILL } else { C_GOLD_FILL };
+    let accent = if is_temple_mode {
+        C_CYAN
+    } else if is_stash_mode {
+        C_JADE
+    } else {
+        C_GOLD
+    };
+    let accent_bright = if is_temple_mode {
+        C_CYAN_BRIGHT
+    } else if is_stash_mode {
+        C_JADE_BRIGHT
+    } else {
+        C_GOLD_BRIGHT
+    };
+    let accent_fill = if is_temple_mode {
+        C_CYAN_FILL
+    } else if is_stash_mode {
+        C_JADE_FILL
+    } else {
+        C_GOLD_FILL
+    };
 
     let font_brand = make_font(26, FW_BOLD.0 as i32, w!("Georgia"));
     let font_bold = make_font(14, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
@@ -756,12 +904,37 @@ unsafe fn paint_gui(hwnd: HWND) {
         44,
     );
 
-    // Mode segmented switch: [ Runas | Templo ]
-    draw_round_box(hdc, 436, 16, 620, 50, 9, C_SUNKEN, C_BORDER);
+    // Mode segmented switch: [ Runas | Templo | Alijo ]
+    draw_round_box(hdc, 370, 16, 620, 50, 9, C_SUNKEN, C_BORDER);
     SelectObject(hdc, font_bold);
     for (idx, rect, label, active, col_bg, col_border, col_txt) in [
-        (30usize, MODE_RUNAS_RECT, "Runas", !is_temple_mode, C_GOLD_FILL, C_GOLD, C_GOLD_BRIGHT),
-        (31usize, MODE_TEMPLO_RECT, "Templo", is_temple_mode, C_CYAN_FILL, C_CYAN, C_CYAN_BRIGHT),
+        (
+            30usize,
+            MODE_RUNAS_RECT,
+            "Runas",
+            !is_temple_mode && !is_stash_mode,
+            C_GOLD_FILL,
+            C_GOLD,
+            C_GOLD_BRIGHT,
+        ),
+        (
+            31usize,
+            MODE_TEMPLO_RECT,
+            "Templo",
+            is_temple_mode,
+            C_CYAN_FILL,
+            C_CYAN,
+            C_CYAN_BRIGHT,
+        ),
+        (
+            32usize,
+            MODE_ALIJO_RECT,
+            "Alijo",
+            is_stash_mode,
+            C_JADE_FILL,
+            C_JADE,
+            C_JADE_BRIGHT,
+        ),
     ] {
         let is_hov = hover == Some(idx);
         if active || is_hov {
@@ -835,6 +1008,8 @@ unsafe fn paint_gui(hwnd: HWND) {
 
         let scan_label = if is_temple_mode {
             format!("Escanear templo ({})", hk.scan)
+        } else if is_stash_mode {
+            format!("Valorar alijo ({})", hk.scan)
         } else {
             format!("Escanear runas ({})", hk.scan)
         };
@@ -869,7 +1044,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             (3usize, ActiveTab::Main, "Resumen"),
             (4usize, ActiveTab::Rumours, "Rumores"),
             (5usize, ActiveTab::TempleGuide, "Templo"),
-            (6usize, ActiveTab::Hotkeys, "Teclas"),
+            (6usize, ActiveTab::Hotkeys, "Ajustes"),
         ];
         for (idx, tab, label) in tab_items {
             let (l, t, r, b) = TAB_RECTS[idx - 3];
@@ -899,19 +1074,33 @@ unsafe fn paint_gui(hwnd: HWND) {
 
         let mut y = panel_top + 12;
         if active_tab == ActiveTab::Hotkeys {
+            let (account_val, tab_val) = {
+                let guard = GUI_SHARED.lock().unwrap();
+                guard
+                    .as_ref()
+                    .and_then(|s| {
+                        s.config
+                            .lock()
+                            .ok()
+                            .map(|c| (c.account_name.clone(), c.stash_tab_name.clone()))
+                    })
+                    .unwrap_or_default()
+            };
+            let editing_field = *EDITING_FIELD.lock().unwrap();
+
             SelectObject(hdc, font_bold);
             SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
             draw_text_line(
                 hdc,
-                "Atajos de teclado o mando (Ctrl, Alt y Shift valen solos)",
+                "Atajos (teclado o mando; Ctrl/Alt/Shift valen solos)",
                 34,
                 y,
                 cw - 34,
-                y + 22,
+                y + 20,
             );
 
             let rows = [
-                ("Escanear pantalla", &hk.scan),
+                ("Escanear / valorar", &hk.scan),
                 ("Actualizar precios (poe.ninja)", &hk.refresh),
                 ("Buscar actualización (GitHub)", &hk.update),
             ];
@@ -922,10 +1111,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(C_TEXT));
                 draw_text_line(hdc, title, 34, bt, 266, bb);
 
-                draw_round_box(hdc, 274, bt + 2, 392, bb - 2, 6, C_SURFACE, C_BORDER);
+                draw_round_box(hdc, 274, bt + 1, 392, bb - 1, 6, C_SURFACE, C_BORDER);
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_centered(hdc, key_str, 278, bt + 2, 388, bb - 2);
+                draw_text_centered(hdc, key_str, 278, bt + 1, 388, bb - 1);
 
                 let is_cap = capturing_slot == Some(slot);
                 let is_hov = hover == Some(10 + slot);
@@ -947,11 +1136,59 @@ unsafe fn paint_gui(hwnd: HWND) {
                 );
                 SetTextColor(hdc, rgb(if is_cap { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
                 let cap_label = if is_cap {
-                    "Pulsa una tecla… (Esc)"
+                    "Pulsa tecla… (Esc)"
                 } else {
                     "Cambiar tecla"
                 };
                 draw_text_centered(hdc, cap_label, bl + 4, bt, br - 4, bb);
+            }
+
+            draw_hline(hdc, 34, cw - 34, 386, C_BORDER_SUBTLE, 1);
+
+            for (f_idx, label, rect, val, placeholder) in [
+                (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
+                (1usize, "Pestaña pública", FIELD_TAB_RECT, &tab_val, "Vacío = todas públicas"),
+            ] {
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, label, 34, rect.1, rect.0 - 8, rect.3);
+
+                let is_ed = editing_field == Some(f_idx);
+                let is_hov = hover == Some(40 + f_idx);
+                draw_round_box(
+                    hdc,
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    6,
+                    if is_ed { C_JADE_FILL } else { C_SURFACE },
+                    if is_ed {
+                        C_JADE
+                    } else if is_hov {
+                        C_GOLD_DIM
+                    } else {
+                        C_BORDER
+                    },
+                );
+                let display = if val.is_empty() && !is_ed {
+                    placeholder.to_string()
+                } else if is_ed {
+                    format!("{val}|")
+                } else {
+                    val.clone()
+                };
+                SetTextColor(
+                    hdc,
+                    rgb(if val.is_empty() && !is_ed {
+                        C_TEXT_FAINT
+                    } else if is_ed {
+                        C_JADE_BRIGHT
+                    } else {
+                        C_TEXT
+                    }),
+                );
+                draw_text_line(hdc, &display, rect.0 + 10, rect.1, rect.2 - 10, rect.3);
             }
 
             let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
@@ -966,15 +1203,15 @@ unsafe fn paint_gui(hwnd: HWND) {
                 if r_hov { C_GOLD_FILL } else { C_SURFACE },
                 if r_hov { C_GOLD } else { C_BORDER_SUBTLE },
             );
-            SelectObject(hdc, font_bold);
+            SelectObject(hdc, font_small);
             SetTextColor(hdc, rgb(if r_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-            draw_text_centered(hdc, "Restaurar F7 / F9 / F10", rl + 6, rt, rr - 6, rb);
+            draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
 
             SelectObject(hdc, font_small);
             SetTextColor(hdc, rgb(C_TEXT_MUTED));
             draw_text_line(
                 hdc,
-                "Se guarda automáticamente en config.json.",
+                "Clic para editar (admite Ctrl+V y Enter). Se guarda en config.json.",
                 34,
                 474,
                 cw - 34,
@@ -1079,6 +1316,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(accent_bright));
                 let last_hdr = if is_temple_mode {
                     "Último escaneo del Templo"
+                } else if is_stash_mode {
+                    "Última valoración del Alijo (div / ex / cha)"
                 } else {
                     "Último escaneo de Runas"
                 };
@@ -1090,11 +1329,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                     let is_best = line.contains("[BEST]");
                     let is_path = line.contains("Path #") || line.contains("[Camino]");
                     let is_side = line.contains("ponla") || line.contains("[Sala lateral]");
-                    if is_best || is_path || is_side {
+                    let is_val = line.starts_with("[VAL]");
+                    if is_best || is_path || is_side || is_val {
                         let (tag, bg_c, tx_c) = if is_best {
                             ("BEST", C_GOLD_FILL, C_GOLD_BRIGHT)
                         } else if is_path {
                             ("PATH", C_GOLD_FILL, C_GOLD_BRIGHT)
+                        } else if is_val {
+                            ("VAL", C_JADE_FILL, C_JADE_BRIGHT)
                         } else {
                             ("SALA", C_CYAN_FILL, C_CYAN_BRIGHT)
                         };
@@ -1103,8 +1345,21 @@ unsafe fn paint_gui(hwnd: HWND) {
                         SetTextColor(hdc, rgb(tx_c));
                         draw_text_centered(hdc, tag, 34, y, 78, y + 19);
                         SelectObject(hdc, font_body);
-                        let clean = line.replace("[BEST]", "").trim().to_string();
-                        SetTextColor(hdc, rgb(if is_best || is_path { C_GOLD_BRIGHT } else { C_TEXT }));
+                        let clean = line
+                            .replace("[BEST]", "")
+                            .replace("[VAL]", "")
+                            .trim()
+                            .to_string();
+                        SetTextColor(
+                            hdc,
+                            rgb(if is_best || is_path {
+                                C_GOLD_BRIGHT
+                            } else if is_val {
+                                C_JADE_BRIGHT
+                            } else {
+                                C_TEXT
+                            }),
+                        );
                         draw_text_line(hdc, &clean, 86, y - 1, cw - 34, y + 20);
                     } else {
                         SetTextColor(hdc, rgb(C_TEXT_SOFT));
@@ -1120,6 +1375,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(C_TEXT_SOFT));
                 let empty_title = if is_temple_mode {
                     "Pulsa Escanear templo con la Temple Console abierta."
+                } else if is_stash_mode {
+                    "Configura tu cuenta en Ajustes y pulsa Valorar alijo."
                 } else {
                     "Pulsa Escanear runas con Runeshape Combinations abierto."
                 };

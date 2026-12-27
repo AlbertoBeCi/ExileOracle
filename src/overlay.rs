@@ -2,7 +2,8 @@ use crate::config::{
     is_solo_modifier_vk, parse_gamepad_button, parse_hotkey, Config, ParsedHotkey,
 };
 use crate::parser::DetectedPanel;
-use crate::prices::{format_price, format_unit_price};
+use crate::prices::{format_div_ex_cha, format_price, format_unit_price};
+use crate::stash_api::StashValuation;
 use crate::temple_solver::TemplePlan;
 use std::sync::{Arc, Mutex};
 use windows::core::w;
@@ -47,6 +48,7 @@ const HEADER_HEIGHT: i32 = 28;
 pub struct OverlayState {
     pub panel: Option<DetectedPanel>,
     pub temple: Option<TemplePlan>,
+    pub stash: Option<StashValuation>,
     pub league: String,
     pub cache_age: String,
     pub last_updated: String,
@@ -159,6 +161,7 @@ pub fn clear_overlay() {
             if let Ok(mut st) = shared.state.lock() {
                 st.panel = None;
                 st.temple = None;
+                st.stash = None;
                 st.pinned = false;
             }
         }
@@ -355,14 +358,44 @@ unsafe extern "system" fn wnd_proc(
 }
 
 unsafe fn reposition_and_show(hwnd: HWND) {
-    let (panel_opt, temple_opt, offset_x) = {
+    let (panel_opt, temple_opt, stash_opt, offset_x) = {
         let guard = OVERLAY_SHARED.lock().unwrap();
         let Some(shared) = guard.as_ref() else {
             return;
         };
         let st = shared.state.lock().unwrap();
-        (st.panel.clone(), st.temple.clone(), shared.offset_x)
+        (
+            st.panel.clone(),
+            st.temple.clone(),
+            st.stash.clone(),
+            shared.offset_x,
+        )
     };
+
+    if let Some(val) = stash_opt {
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let ov_w = 464;
+        let visible_rows = val.items.len().min(12) as i32;
+        let total_h = if visible_rows == 0 {
+            118
+        } else {
+            (88 + visible_rows * 26 + 14).min(screen_h - 40)
+        };
+        let x = (screen_w - ov_w - 22).max(0);
+        let y = 84;
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            ov_w,
+            total_h,
+            SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        return;
+    }
 
     if temple_opt.is_some() {
         let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
@@ -437,6 +470,12 @@ unsafe fn paint_overlay(hwnd: HWND) {
         let _ = EndPaint(hwnd, &ps);
         return;
     };
+
+    if let Some(val) = state.stash {
+        paint_stash_overlay(hdc, &client, &val);
+        let _ = EndPaint(hwnd, &ps);
+        return;
+    }
 
     if let Some(plan) = state.temple {
         paint_temple_overlay(hdc, &client, &plan);
@@ -791,4 +830,171 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     SelectObject(hdc, old_font);
     let _ = DeleteObject(font_num);
     let _ = DeleteObject(font_hdr);
+}
+
+unsafe fn paint_stash_overlay(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    client: &RECT,
+    val: &StashValuation,
+) {
+    let w = (client.right - client.left).max(320);
+    let h = (client.bottom - client.top).max(100);
+
+    let font_title = CreateFontW(
+        15,
+        0,
+        0,
+        0,
+        FW_SEMIBOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
+    let font_total = CreateFontW(
+        18,
+        0,
+        0,
+        0,
+        FW_BOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
+    let font_row = CreateFontW(
+        14,
+        0,
+        0,
+        0,
+        FW_SEMIBOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
+
+    SetBkMode(hdc, TRANSPARENT);
+    let old_font = SelectObject(hdc, font_title);
+
+    // Panel backdrop
+    let bg = CreateSolidBrush(rgb(14, 17, 20));
+    let border = CreatePen(PS_SOLID, 2, rgb(108, 212, 154));
+    let ob = SelectObject(hdc, bg);
+    let op = SelectObject(hdc, border);
+    let _ = RoundRect(hdc, 0, 0, w - 2, h - 2, 10, 10);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(bg);
+    let _ = DeleteObject(border);
+
+    let tab_label = if val.tab_filter.is_empty() {
+        "todas las públicas".to_string()
+    } else {
+        format!("\"{}\"", val.tab_filter)
+    };
+    let hdr_text = format!("RunePOE2 · Alijo {tab_label} | Clic/Esc");
+    SetTextColor(hdc, rgb(156, 232, 188));
+    let mut hr = RECT { left: 12, top: 8, right: w - 12, bottom: 28 };
+    let mut hw: Vec<u16> = hdr_text.encode_utf16().collect();
+    DrawTextW(hdc, &mut hw, &mut hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    // Total in div / ex / cha
+    SelectObject(hdc, font_total);
+    SetTextColor(hdc, rgb(250, 224, 148));
+    let tot_text = val.total_formatted();
+    let mut tr = RECT { left: 12, top: 30, right: w - 12, bottom: 56 };
+    let mut tw: Vec<u16> = tot_text.encode_utf16().collect();
+    DrawTextW(hdc, &mut tw, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    SelectObject(hdc, font_title);
+    SetTextColor(hdc, rgb(168, 172, 180));
+    let trunc_note = if val.truncated { " · parcial" } else { "" };
+    let sub_text = format!(
+        "{} valorados · {} sin precio ({} raros){trunc_note}",
+        val.priced_count, val.unpriced_count, val.rare_count
+    );
+    let mut sr = RECT { left: 12, top: 58, right: w - 12, bottom: 78 };
+    let mut sw: Vec<u16> = sub_text.encode_utf16().collect();
+    DrawTextW(hdc, &mut sw, &mut sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    // Top 12 items (or friendly empty state)
+    SelectObject(hdc, font_row);
+    if val.items.is_empty() {
+        SetTextColor(hdc, rgb(160, 166, 178));
+        let mut er = RECT { left: 12, top: 86, right: w - 12, bottom: 110 };
+        let mut ew: Vec<u16> = "Sin ítems públicos sin precio en esta pestaña."
+            .encode_utf16()
+            .collect();
+        DrawTextW(hdc, &mut ew, &mut er, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    let mut y = 86;
+    for item in val.items.iter().take(12) {
+        let name_col = if item.has_price {
+            rgb(234, 230, 221)
+        } else {
+            rgb(142, 146, 156)
+        };
+        let left_txt = if item.stack_size > 1 {
+            format!("{}x {}", item.stack_size, item.name)
+        } else {
+            item.name.clone()
+        };
+        SetTextColor(hdc, name_col);
+        let mut nr = RECT { left: 12, top: y, right: w - 216, bottom: y + 22 };
+        let mut nw: Vec<u16> = left_txt.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            &mut nw,
+            &mut nr,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | windows::Win32::Graphics::Gdi::DT_END_ELLIPSIS,
+        );
+
+        let right_txt = if item.has_price {
+            format_div_ex_cha(item.total_div, item.total_ex, item.total_cha)
+        } else if item.rarity.eq_ignore_ascii_case("rare") {
+            "Raro (sin est.)".to_string()
+        } else {
+            "Sin precio".to_string()
+        };
+        SetTextColor(
+            hdc,
+            if item.has_price && item.total_div >= 0.5 {
+                rgb(250, 224, 148)
+            } else if item.has_price {
+                rgb(120, 214, 150)
+            } else {
+                rgb(128, 132, 142)
+            },
+        );
+        let mut pr = RECT { left: w - 212, top: y, right: w - 12, bottom: y + 22 };
+        let mut pw: Vec<u16> = right_txt.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            &mut pw,
+            &mut pr,
+            windows::Win32::Graphics::Gdi::DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | windows::Win32::Graphics::Gdi::DT_END_ELLIPSIS,
+        );
+        y += 26;
+    }
+
+    SelectObject(hdc, old_font);
+    let _ = DeleteObject(font_title);
+    let _ = DeleteObject(font_total);
+    let _ = DeleteObject(font_row);
 }

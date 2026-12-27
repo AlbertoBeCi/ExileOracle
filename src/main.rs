@@ -9,6 +9,7 @@ mod parser;
 mod prices;
 mod rumours;
 mod runeshape_items;
+mod stash_api;
 mod temple_guide;
 mod temple_solver;
 mod temple_vision;
@@ -247,6 +248,7 @@ fn main() {
     let overlay_state = Arc::new(Mutex::new(OverlayState {
         panel: None,
         temple: None,
+        stash: None,
         league: init_league.clone(),
         cache_age: init_age,
         last_updated: init_updated_short,
@@ -418,7 +420,7 @@ fn main() {
                             gui::complete_external_capture(name.to_string());
                         }
                     }
-                } else {
+                } else if !gui::is_editing_text() {
                     let hk = hotkeys_ref.lock().unwrap().clone();
                     let check_binding = |spec: &str, flag: &Arc<AtomicBool>| {
                         if let Some(mask) = config::parse_gamepad_button(spec) {
@@ -468,6 +470,7 @@ fn main() {
                             if let Ok(mut st) = state_ref.lock() {
                                 st.panel = None;
                                 st.temple = None;
+                                st.stash = None;
                                 st.pinned = false;
                             }
                             notify_overlay_update();
@@ -544,22 +547,167 @@ fn main() {
                     }
                 }
 
-                // F7 pressed: clear any existing overlay first so it is not captured in OCR
                 force_scan.store(false, Ordering::Relaxed);
+                let (scan_mode, account_name, stash_tab_name, league_now) = {
+                    let c = cfg_ref.lock().unwrap();
+                    let lg = db_ref
+                        .read()
+                        .map(|d| d.cache.league.clone())
+                        .unwrap_or_else(|_| "Standard".to_string());
+                    (
+                        c.scan_mode.clone(),
+                        c.account_name.clone(),
+                        c.stash_tab_name.clone(),
+                        lg,
+                    )
+                };
+
+                if scan_mode == "stash" {
+                    let needs_catalog = db_ref
+                        .read()
+                        .map(|d| d.cache.stash_items.is_empty())
+                        .unwrap_or(true);
+                    if needs_catalog {
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Busy,
+                            "Ampliando catálogo de precios (poe.ninja)…",
+                            None,
+                        );
+                        let cfg_league = cfg_ref
+                            .lock()
+                            .map(|c| c.league.clone())
+                            .unwrap_or_else(|_| "auto".to_string());
+                        if let Ok(cache) = prices::fetch_and_save(&cfg_league, &cache_path()) {
+                            let new_db = PriceDb::from_cache(cache);
+                            let count = new_db.cache.items.len();
+                            let stash_count = new_db.cache.stash_items.len();
+                            let updated_full = new_db.updated_at_local_str(true);
+                            let rates_text = format!(
+                                "1 div = {:.1} ex · {:.1} c",
+                                new_db.cache.rates.exalted_per_divine,
+                                new_db.cache.rates.chaos_per_divine
+                            );
+                            if let Ok(mut w) = db_ref.write() {
+                                *w = new_db;
+                            }
+                            if let Ok(mut gst) = gui_ref.lock() {
+                                gst.item_count = count;
+                                gst.rates_text = rates_text;
+                                gst.last_updated = updated_full;
+                                gst.push_log(format!("Catálogo alijo listo ({stash_count} ítems)"));
+                            }
+                        }
+                    }
+
+                    set_status_and_log(
+                        &gui_ref,
+                        StatusKind::Busy,
+                        "Consultando alijo público en Trade 2…",
+                        None,
+                    );
+                    let res = {
+                        let db_guard = db_ref.read().unwrap();
+                        stash_api::fetch_and_value_stash(
+                            &account_name,
+                            &stash_tab_name,
+                            &league_now,
+                            &db_guard,
+                        )
+                    };
+                    match res {
+                        Ok(val) => {
+                            let tot_fmt = val.total_formatted();
+                            let tab_disp = if val.tab_filter.is_empty() {
+                                "todas".to_string()
+                            } else {
+                                val.tab_filter.clone()
+                            };
+                            let mut summary_rows = vec![format!(
+                                "Total ({tab_disp}): {tot_fmt}  |  {} val. / {} sin precio",
+                                val.priced_count, val.unpriced_count
+                            )];
+                            for it in val.items.iter().take(5) {
+                                let qty = if it.stack_size > 1 {
+                                    format!("{}x ", it.stack_size)
+                                } else {
+                                    String::new()
+                                };
+                                if it.has_price {
+                                    summary_rows.push(format!(
+                                        "[VAL] {qty}{} -> {}",
+                                        it.name,
+                                        prices::format_div_ex_cha(
+                                            it.total_div,
+                                            it.total_ex,
+                                            it.total_cha
+                                        )
+                                    ));
+                                } else {
+                                    let kind = if it.rarity.eq_ignore_ascii_case("rare") {
+                                        "raro"
+                                    } else {
+                                        "sin precio"
+                                    };
+                                    summary_rows.push(format!("• {qty}{} ({kind})", it.name));
+                                }
+                            }
+                            if val.items.is_empty() {
+                                summary_rows.push(format!(
+                                    "No hay ítems públicos sin precio en \"{tab_disp}\". Pon la pestaña pública sin precio."
+                                ));
+                            }
+                            let n_items = val.items.len();
+                            pinned_until_click = true;
+                            pinned_is_temple = false;
+                            pinned_at = Instant::now();
+                            prev_input_down = capture::is_dismiss_input_down();
+
+                            if let Ok(mut st) = state_ref.lock() {
+                                st.panel = None;
+                                st.temple = None;
+                                st.stash = Some(val);
+                                st.pinned = true;
+                            }
+                            notify_overlay_update();
+
+                            if let Ok(mut gst) = gui_ref.lock() {
+                                gst.last_rows = summary_rows;
+                                gst.status_kind = StatusKind::Ready;
+                                gst.status_text = format!("Alijo: {tot_fmt} ({n_items} ítems)");
+                                gst.push_log(format!("Alijo \"{tab_disp}\": {tot_fmt}"));
+                            }
+                            crate::gui::notify_gui_update();
+                        }
+                        Err(e) => {
+                            pinned_until_click = false;
+                            set_status_and_log(
+                                &gui_ref,
+                                StatusKind::Error,
+                                e.clone(),
+                                Some(format!("Alijo error: {e}")),
+                            );
+                        }
+                    }
+                    continue;
+                }
+
+                // F7 pressed: clear any existing overlay first so it is not captured in OCR
                 set_status_and_log(
                     &gui_ref,
                     StatusKind::Busy,
-                    "Analizando pantalla (OCR)...",
+                    "Analizando pantalla (OCR)…",
                     None,
                 );
                 let was_visible = state_ref
                     .lock()
-                    .map(|s| s.panel.is_some() || s.temple.is_some())
+                    .map(|s| s.panel.is_some() || s.temple.is_some() || s.stash.is_some())
                     .unwrap_or(false);
                 if was_visible {
                     if let Ok(mut st) = state_ref.lock() {
                         st.panel = None;
                         st.temple = None;
+                        st.stash = None;
                         st.pinned = false;
                     }
                     notify_overlay_update();
@@ -593,11 +741,6 @@ fn main() {
                         continue;
                     }
                 };
-
-                let scan_mode = cfg_ref
-                    .lock()
-                    .map(|c| c.scan_mode.clone())
-                    .unwrap_or_else(|_| "expedition".to_string());
 
                 if scan_mode == "temple" {
                     if temple_vision::is_temple_console(&lines) {

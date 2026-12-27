@@ -19,6 +19,8 @@ pub struct Config {
     pub hotkey_refresh: String,
     pub hotkey_update: String,
     pub scan_mode: String,
+    pub account_name: String,
+    pub stash_tab_name: String,
 }
 
 impl Default for Config {
@@ -38,6 +40,8 @@ impl Default for Config {
             hotkey_refresh: "F9".to_string(),
             hotkey_update: "F10".to_string(),
             scan_mode: "expedition".to_string(),
+            account_name: String::new(),
+            stash_tab_name: "runepoe".to_string(),
         }
     }
 }
