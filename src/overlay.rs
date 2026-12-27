@@ -153,6 +153,19 @@ pub fn run_app_loop(
 
 static OVERLAY_HWND: Mutex<Option<isize>> = Mutex::new(None);
 
+pub fn clear_overlay() {
+    if let Ok(guard) = OVERLAY_SHARED.lock() {
+        if let Some(shared) = guard.as_ref() {
+            if let Ok(mut st) = shared.state.lock() {
+                st.panel = None;
+                st.temple = None;
+                st.pinned = false;
+            }
+        }
+    }
+    notify_overlay_update();
+}
+
 pub fn notify_overlay_update() {
     if let Ok(guard) = OVERLAY_HWND.lock() {
         if let Some(raw) = *guard {

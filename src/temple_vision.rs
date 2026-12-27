@@ -13,11 +13,11 @@ use windows::Storage::{FileAccessMode, StorageFile};
 
 pub fn is_temple_console(lines: &[OcrLine]) -> bool {
     for l in lines {
-        let lower = l.text.to_lowercase();
+        let lower = l.text.trim().to_lowercase();
         if lower.contains("temple console")
             || lower.contains("place a room")
             || lower.contains("room cards")
-            || jaro_winkler(&lower, "temple console") >= 0.80
+            || (lower.contains("console") && jaro_winkler(&lower, "temple console") >= 0.85)
         {
             return true;
         }
@@ -759,5 +759,24 @@ mod tests {
         assert!(!card_ys_changed(&[192, 276, 361], &[195, 279, 360]));
         assert!(card_ys_changed(&[192, 276, 361], &[238, 320]));
         assert!(card_ys_changed(&[192, 276], &[238, 320]));
+    }
+
+    #[test]
+    fn test_is_temple_console_rejects_runes_text() {
+        let mk = |t: &str| OcrLine {
+            text: t.to_string(),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 20,
+        };
+        assert!(!is_temple_console(&[
+            mk("Runeshape Combinations"),
+            mk("Tempest Rune"),
+            mk("Complete all Ritual Altars"),
+        ]));
+        assert!(is_temple_console(&[mk("TEMPLE CONSOLE")]));
+        assert!(is_temple_console(&[mk("PLACE A ROOM")]));
+        assert!(is_temple_console(&[mk("ROOM CARDS")]));
     }
 }

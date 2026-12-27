@@ -18,6 +18,7 @@ pub struct Config {
     pub hotkey_scan: String,
     pub hotkey_refresh: String,
     pub hotkey_update: String,
+    pub scan_mode: String,
 }
 
 impl Default for Config {
@@ -36,6 +37,7 @@ impl Default for Config {
             hotkey_scan: "F7".to_string(),
             hotkey_refresh: "F9".to_string(),
             hotkey_update: "F10".to_string(),
+            scan_mode: "expedition".to_string(),
         }
     }
 }

@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
     RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, SRCCOPY, TRANSPARENT,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
@@ -99,6 +99,8 @@ const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
     (360, 352, 540, 386),
 ];
 const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (30, 410, 290, 444);
+const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (412, 19, 508, 43);
+const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (512, 19, 606, 43);
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
@@ -190,6 +192,14 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
 }
 
 fn hit_button(x: i32, y: i32) -> Option<usize> {
+    let (ml1, mt1, mr1, mb1) = MODE_RUNAS_RECT;
+    if x >= ml1 && x <= mr1 && y >= mt1 && y <= mb1 {
+        return Some(30);
+    }
+    let (ml2, mt2, mr2, mb2) = MODE_TEMPLO_RECT;
+    if x >= ml2 && x <= mr2 && y >= mt2 && y <= mb2 {
+        return Some(31);
+    }
     for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
         if x >= l && x <= r && y >= t && y <= b {
             return Some(idx);
@@ -424,6 +434,27 @@ unsafe extern "system" fn gui_wnd_proc(
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
+                            30 | 31 => {
+                                cancel_capture_if_active();
+                                let new_mode = if idx == 30 { "expedition" } else { "temple" };
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.scan_mode = new_mode.to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::overlay::clear_overlay();
+                                let (label, msg) = if idx == 30 {
+                                    ("Modo: Runas (Expedition)", "Cambiado a modo Runas (Expedition)")
+                                } else {
+                                    ("Modo: Templo Vaal", "Cambiado a modo Templo Vaal")
+                                };
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    label,
+                                    Some(msg.to_string()),
+                                );
+                            }
                             _ => {}
                         }
                     }
@@ -531,6 +562,22 @@ unsafe extern "system" fn gui_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn draw_text_centered(hdc: windows::Win32::Graphics::Gdi::HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
+    let mut rect = RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
 }
 
 unsafe fn draw_text_line(hdc: windows::Win32::Graphics::Gdi::HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
@@ -652,6 +699,69 @@ unsafe fn paint_gui(hwnd: HWND) {
         204,
         40,
     );
+
+    // Mechanic mode segmented switch (Runas / Templo)
+    let is_temple_mode = {
+        let guard = GUI_SHARED.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|s| s.config.lock().ok().map(|c| c.scan_mode == "temple"))
+            .unwrap_or(false)
+    };
+    let sw_bg = CreateSolidBrush(rgb(12, 14, 20));
+    let sw_pen = CreatePen(PS_SOLID, 1, rgb(60, 66, 84));
+    let ob = SelectObject(hdc, sw_bg);
+    let op = SelectObject(hdc, sw_pen);
+    let _ = RoundRect(hdc, 408, 15, 610, 47, 10, 10);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(sw_bg);
+    let _ = DeleteObject(sw_pen);
+
+    for (idx, rect, label, active, col_bg, col_border, col_txt) in [
+        (
+            30usize,
+            MODE_RUNAS_RECT,
+            "Runas",
+            !is_temple_mode,
+            rgb(56, 46, 22),
+            rgb(235, 192, 75),
+            rgb(255, 225, 130),
+        ),
+        (
+            31usize,
+            MODE_TEMPLO_RECT,
+            "Templo",
+            is_temple_mode,
+            rgb(18, 44, 56),
+            rgb(80, 210, 245),
+            rgb(145, 235, 255),
+        ),
+    ] {
+        let is_hov = hover == Some(idx);
+        if active || is_hov {
+            let p_bg = CreateSolidBrush(if active { col_bg } else { rgb(28, 32, 42) });
+            let p_pen = CreatePen(PS_SOLID, 1, if active { col_border } else { rgb(95, 105, 128) });
+            let ob = SelectObject(hdc, p_bg);
+            let op = SelectObject(hdc, p_pen);
+            let _ = RoundRect(hdc, rect.0, rect.1, rect.2, rect.3, 8, 8);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let _ = DeleteObject(p_bg);
+            let _ = DeleteObject(p_pen);
+        }
+        SetTextColor(
+            hdc,
+            if active {
+                col_txt
+            } else if is_hov {
+                rgb(225, 228, 238)
+            } else {
+                rgb(138, 146, 162)
+            },
+        );
+        draw_text_centered(hdc, label, rect.0, rect.1, rect.2, rect.3);
+    }
 
     if let Some(st) = state {
         SelectObject(hdc, font_body);
@@ -1022,7 +1132,12 @@ unsafe fn paint_gui(hwnd: HWND) {
             if !st.last_rows.is_empty() {
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(235, 198, 115));
-                draw_text_line(hdc, "Último escaneo (Runeshape):", 30, y, cw - 30, y + 20);
+                let last_hdr = if is_temple_mode {
+                    "Último escaneo (Templo):"
+                } else {
+                    "Último escaneo (Runas):"
+                };
+                draw_text_line(hdc, last_hdr, 30, y, cw - 30, y + 20);
                 y += 22;
 
                 SelectObject(hdc, font_body);

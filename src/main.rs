@@ -391,6 +391,7 @@ fn main() {
         let force_refresh = Arc::clone(&force_refresh_flag);
         let check_update = Arc::clone(&check_update_flag);
         let hotkeys_ref = Arc::clone(&hotkeys);
+        let cfg_ref = Arc::clone(&shared_cfg);
         let debug_ocr = cfg.debug_ocr;
         let primary_currency = cfg.primary_currency.clone();
 
@@ -593,86 +594,102 @@ fn main() {
                     }
                 };
 
-                if temple_vision::is_temple_console(&lines) {
-                    if let Some(plan) =
-                        temple_vision::analyze_temple_bgra(&cap.bgra, cap.width, cap.height, &lines)
-                    {
-                        let mut summary_rows: Vec<String> = if plan.steps.is_empty() {
-                            vec![format!(
-                                "Sin cartas compatibles para avanzar (faltan {} pasos hasta Atziri)",
-                                plan.remaining_steps_to_atziri
-                            )]
-                        } else {
-                            plan.steps
-                                .iter()
-                                .map(|s| {
-                                    let kind_tag = if s.is_side_room { "Sala lateral" } else { "Camino" };
-                                    format!(
-                                        "{}. [{}] {} (Carta #{}) -> Casilla ({},{})",
-                                        s.step_num,
-                                        kind_tag,
-                                        s.card_name,
-                                        s.card_slot + 1,
-                                        s.target_u,
-                                        s.target_v
-                                    )
-                                })
-                                .collect()
-                        };
-                        for tip in &plan.synergy_tips {
-                            summary_rows.push(format!("• {tip}"));
-                        }
-                        let rem = plan.remaining_steps_to_atziri;
-                        let placed = plan.steps.len();
+                let scan_mode = cfg_ref
+                    .lock()
+                    .map(|c| c.scan_mode.clone())
+                    .unwrap_or_else(|_| "expedition".to_string());
 
-                        pinned_until_click = true;
-                        pinned_is_temple = true;
-                        pinned_at = Instant::now();
-                        prev_input_down = capture::is_escape_down();
-                        prev_lbutton_down = capture::is_lbutton_down();
-                        pending_card_check_at = None;
-                        let (rx, ry, rw, rh) =
-                            temple_vision::card_diamond_strip_rect(cap.width, cap.height);
-                        let mut strip_buf =
-                            vec![0u8; (rw as usize) * (rh as usize) * 4];
-                        let full_stride = (cap.width as usize) * 4;
-                        let strip_stride = (rw as usize) * 4;
-                        for row in 0..rh as usize {
-                            let src_off = ((ry as usize) + row) * full_stride + (rx as usize) * 4;
-                            let dst_off = row * strip_stride;
-                            if src_off + strip_stride <= cap.bgra.len() {
-                                strip_buf[dst_off..dst_off + strip_stride]
-                                    .copy_from_slice(&cap.bgra[src_off..src_off + strip_stride]);
-                            }
-                        }
-                        last_card_ys = temple_vision::detect_card_ys_in_strip(
-                            &strip_buf,
-                            rw as u32,
-                            rh as u32,
-                            cap.height,
-                            ry,
-                        );
-
-                        if let Ok(mut st) = state_ref.lock() {
-                            st.panel = None;
-                            st.temple = Some(plan);
-                            st.pinned = true;
-                        }
-                        notify_overlay_update();
-
-                        if let Ok(mut gst) = gui_ref.lock() {
-                            gst.last_rows = summary_rows;
-                            gst.status_kind = StatusKind::Ready;
-                            gst.status_text = if placed == 0 {
-                                format!("Templo: ninguna Path en mano avanza ({rem} pasos)")
+                if scan_mode == "temple" {
+                    if temple_vision::is_temple_console(&lines) {
+                        if let Some(plan) =
+                            temple_vision::analyze_temple_bgra(&cap.bgra, cap.width, cap.height, &lines)
+                        {
+                            let mut summary_rows: Vec<String> = if plan.steps.is_empty() {
+                                vec![format!(
+                                    "Sin cartas compatibles para avanzar (faltan {} pasos hasta Atziri)",
+                                    plan.remaining_steps_to_atziri
+                                )]
                             } else {
-                                format!("Templo: {placed} pasos listos ({rem} restantes a Atziri)")
+                                plan.steps
+                                    .iter()
+                                    .map(|s| {
+                                        let kind_tag = if s.is_side_room { "Sala lateral" } else { "Camino" };
+                                        format!(
+                                            "{}. [{}] {} (Carta #{}) -> Casilla ({},{})",
+                                            s.step_num,
+                                            kind_tag,
+                                            s.card_name,
+                                            s.card_slot + 1,
+                                            s.target_u,
+                                            s.target_v
+                                        )
+                                    })
+                                    .collect()
                             };
-                            gst.push_log(format!("Templo analizado ({rem} pasos a Atziri)"));
+                            for tip in &plan.synergy_tips {
+                                summary_rows.push(format!("• {tip}"));
+                            }
+                            let rem = plan.remaining_steps_to_atziri;
+                            let placed = plan.steps.len();
+
+                            pinned_until_click = true;
+                            pinned_is_temple = true;
+                            pinned_at = Instant::now();
+                            prev_input_down = capture::is_escape_down();
+                            prev_lbutton_down = capture::is_lbutton_down();
+                            pending_card_check_at = None;
+                            let (rx, ry, rw, rh) =
+                                temple_vision::card_diamond_strip_rect(cap.width, cap.height);
+                            let mut strip_buf =
+                                vec![0u8; (rw as usize) * (rh as usize) * 4];
+                            let full_stride = (cap.width as usize) * 4;
+                            let strip_stride = (rw as usize) * 4;
+                            for row in 0..rh as usize {
+                                let src_off = ((ry as usize) + row) * full_stride + (rx as usize) * 4;
+                                let dst_off = row * strip_stride;
+                                if src_off + strip_stride <= cap.bgra.len() {
+                                    strip_buf[dst_off..dst_off + strip_stride]
+                                        .copy_from_slice(&cap.bgra[src_off..src_off + strip_stride]);
+                                }
+                            }
+                            last_card_ys = temple_vision::detect_card_ys_in_strip(
+                                &strip_buf,
+                                rw as u32,
+                                rh as u32,
+                                cap.height,
+                                ry,
+                            );
+
+                            if let Ok(mut st) = state_ref.lock() {
+                                st.panel = None;
+                                st.temple = Some(plan);
+                                st.pinned = true;
+                            }
+                            notify_overlay_update();
+
+                            if let Ok(mut gst) = gui_ref.lock() {
+                                gst.last_rows = summary_rows;
+                                gst.status_kind = StatusKind::Ready;
+                                gst.status_text = if placed == 0 {
+                                    format!("Templo: ninguna Path en mano avanza ({rem} pasos)")
+                                } else {
+                                    format!("Templo: {placed} pasos listos ({rem} restantes a Atziri)")
+                                };
+                                gst.push_log(format!("Templo analizado ({rem} pasos a Atziri)"));
+                            }
+                            crate::gui::notify_gui_update();
                         }
-                        crate::gui::notify_gui_update();
-                        continue;
+                    } else {
+                        pinned_until_click = false;
+                        pinned_is_temple = false;
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "No se detectó Temple Console",
+                            Some("Modo Templo: consola no encontrada en pantalla".to_string()),
+                        );
                     }
+                    continue;
                 }
 
                 let (detected, league, age, updated_short) = {
