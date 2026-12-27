@@ -13,13 +13,18 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     },
     TempleGuideEntry {
         tag: "ATZIRI",
-        title: "Regla doble de conexión",
-        detail: "Conecta Royal Access Chamber Y Atziri's Chamber en el mismo run; visita Royal Access antes.",
+        title: "Regla doble (no exponer Royal Access)",
+        detail: "Conecta Royal Access Y Atziri (E1) en el mismo run; entrar solo con Royal Access arriesga perderla.",
+    },
+    TempleGuideEntry {
+        tag: "ATZIRI",
+        title: "Puertas cerradas (mitad de salas)",
+        detail: "Las puertas de Architect y Royal Access no abren hasta completar la mitad de las salas del templo.",
     },
     TempleGuideEntry {
         tag: "REGLA",
-        title: "Cartas Path fijas (no rotan)",
-        detail: "Las Path no se pueden girar. Usa rectas NE+SO; las curvas no abren puertas interiores.",
+        title: "Cartas Path fijas (y ex-salas)",
+        detail: "Las Path no rotan. Una sala destruida convertida en Path conecta salas, pero no admite Path/Generator nuevos.",
     },
     TempleGuideEntry {
         tag: "REGLA",
@@ -33,28 +38,33 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     },
     TempleGuideEntry {
         tag: "REGLA",
-        title: "Reglas T-R-T (máx. 1 por sala)",
-        detail: "En 1 Guardhouse: NO Spymaster+Commander, NO Armoury+Synthflesh, máx. 1 Spymaster/Armoury/Synthflesh.",
+        title: "Sin Path cerca (regla gainsNothing)",
+        detail: "Sin un Path adyacente, solo puedes apoyar una sala en otra que mejore o convierta (ej. no 2.ª Armoury en Guardhouse).",
+    },
+    TempleGuideEntry {
+        tag: "REGLA",
+        title: "Parejas T-R-T y cadenas",
+        detail: "En 1 Guardhouse: NO Spymaster si hay Commander en cadena, NO Armoury+Synthflesh. Parejas Armoury/Alchemy y Thaum/Corrup.",
     },
     TempleGuideEntry {
         tag: "TIP",
         title: "Selección verde del juego",
-        detail: "Si seleccionas una carta antes de pulsar F7, RunePOE2 lee los bordes verdes de PoE 2 (brillante = sinergia/mejora).",
+        detail: "Si seleccionas una carta antes de pulsar F7, RunePOE2 lee bordes verdes y detecta Paths convertidos.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Guardhouse (Garrison)",
-        detail: "Conecta a: Path, Commander, Armoury, Synthflesh, Spymaster. T3 con Commander+Armoury.",
+        detail: "Conecta a: Path, Commander, Armoury, Synthflesh (solo Tier I), Spymaster. T3 con Commander+Armoury.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Commander's Chamber",
-        detail: "Conecta a: Path, Guardhouse. T2 = 2 Guardhouse, T3 = 3 Guardhouse (NO con Spymaster en esa Guardhouse).",
+        detail: "Conecta a: Path, Guardhouse, Transcendent. T2=2, T3=3 Guardhouse/Transcendent (NO con Spymaster en cadena).",
     },
     TempleGuideEntry {
         tag: "SALA",
-        title: "Armoury",
-        detail: "Conecta a: Path, Bronzeworks, Alchemy, Guardhouse. T3 con Bronzeworks+Alchemy. Máx. 1 Alchemy por Armoury.",
+        title: "Armoury (Depot)",
+        detail: "Conecta a: Path, Bronzeworks, Alchemy, Legion, Guardhouse. Máx. 1 Armoury por socio (bidireccional).",
     },
     TempleGuideEntry {
         tag: "SALA",
@@ -64,12 +74,12 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     TempleGuideEntry {
         tag: "SALA",
         title: "Generator (Dynamo)",
-        detail: "Conecta a: Path, Sacrificial. Energiza en radio 3/4/5 a Smithy, Synthflesh, Golem Works y Transcendent.",
+        detail: "Exige salida directa de Path original (no convertida). Conecta a Thaumaturge y Sacrificial; energiza 3-5 casillas.",
     },
     TempleGuideEntry {
         tag: "SALA",
         title: "Prosthetic Research (Synthflesh)",
-        detail: "Conecta a: Path, Flesh Surgeon, Guardhouse (-> Transcendent Barracks). T3 = Surgeon + energía Generator.",
+        detail: "SOLO convierte Guardhouse Tier I (-> Transcendent Barracks). Ponla ANTES que Commander o Armoury.",
     },
     TempleGuideEntry {
         tag: "SALA",
@@ -79,7 +89,7 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     TempleGuideEntry {
         tag: "SALA",
         title: "Spymaster's Study",
-        detail: "Conecta a: Path, Guardhouse (-> Legion Barracks). Meta-buff a Guardhouse/Commander/Armoury/Smithy/Legion.",
+        detail: "Conecta a: Path, Guardhouse (-> Legion Barracks), Legion. Prohibido junto a cadena con Commander.",
     },
     TempleGuideEntry {
         tag: "SALA",
@@ -89,7 +99,7 @@ pub const TEMPLE_GUIDE: &[TempleGuideEntry] = &[
     TempleGuideEntry {
         tag: "SALA",
         title: "Alchemy / Thaumaturge / Corruption",
-        detail: "Alchemy: Path/Thaum/Armoury. Thaum: Path/Sacrif/Alchemy/Corruption (máx. 1 por Corruption). Corruption T3 = doble corrupt.",
+        detail: "Alchemy: Path/Thaum/Armoury. Thaum: Path/Sacrif/Alchemy/Generator/Corruption. Parejas T-R-T bidireccionales.",
     },
     TempleGuideEntry {
         tag: "SALA",

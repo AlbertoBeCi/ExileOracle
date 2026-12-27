@@ -1,7 +1,7 @@
 use crate::ocr::{self, OcrLine};
 use crate::temple_solver::{
-    solve_fastest_to_atziri, RoomCard, TemplePlan, TempleTile, TileKind, DIR_ALL, DIR_NE, DIR_NW,
-    DIR_SE, DIR_SW,
+    mark_path_conflicts, solve_fastest_to_atziri, RoomCard, TemplePlan, TempleTile, TileKind,
+    DIR_ALL, DIR_NE, DIR_NW, DIR_SE, DIR_SW,
 };
 use std::path::Path;
 use strsim::jaro_winkler;
@@ -539,6 +539,8 @@ pub fn analyze_temple_bgra(
                 kind,
                 doors: final_doors,
                 valid_green,
+                converted: false,
+                tier: 1,
                 screen_x: cx,
                 screen_y: cy,
             };
@@ -600,6 +602,12 @@ pub fn analyze_temple_bgra(
             screen_x: card_cx.round() as i32,
             screen_y: card_cy.round() as i32,
         });
+    }
+
+    // Cross-check live green highlights if a Path card is selected to flag converted Paths
+    let path_cards: Vec<&RoomCard> = cards.iter().filter(|c| c.is_path && c.doors != 0).collect();
+    if path_cards.len() == 1 {
+        mark_path_conflicts(&mut grid, path_cards[0].doors);
     }
 
     Some(solve_fastest_to_atziri(&grid, &cards, (atziri_x, atziri_y)))

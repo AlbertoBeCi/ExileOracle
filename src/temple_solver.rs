@@ -47,6 +47,8 @@ pub fn doors_label(doors: u8) -> String {
     }
 }
 
+/// Vaal Temple placement rules ported from PoE 2 game behavior and cross-checked with
+/// HonorCodes/a-temple-solver (MPL-2.0, https://github.com/HonorCodes/a-temple-solver).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomKind {
     Path,
@@ -56,13 +58,16 @@ pub enum RoomKind {
     Bronzeworks,
     Generator,
     Spymaster,
+    LegionBarracks,
     Synthflesh,
+    TranscendentBarracks,
     FleshSurgeon,
     GolemWorks,
     Alchemy,
     Thaumaturge,
     Corruption,
     Sacrificial,
+    RoyalAccess,
     SealedVault,
     Other,
 }
@@ -72,11 +77,17 @@ pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
         return RoomKind::Path;
     }
     let l = name.to_lowercase();
-    if l.contains("guardhouse") || l.contains("uardhouse") || l.contains("guard") || l.contains("garrison") || l.contains("barracks") || l.contains("hall of war") {
+    if l.contains("royal access") || l.contains("access chamber") {
+        RoomKind::RoyalAccess
+    } else if l.contains("legion") {
+        RoomKind::LegionBarracks
+    } else if l.contains("transcendent") {
+        RoomKind::TranscendentBarracks
+    } else if l.contains("guardhouse") || l.contains("uardhouse") || l.contains("guard") || l.contains("garrison") || l.contains("barracks") || l.contains("hall of war") {
         RoomKind::Guardhouse
     } else if l.contains("commander") || l.contains("ommander") {
         RoomKind::Commander
-    } else if l.contains("armoury") || l.contains("armory") || l.contains("foundry") {
+    } else if l.contains("armoury") || l.contains("armory") || l.contains("foundry") || l.contains("depot") {
         RoomKind::Armoury
     } else if l.contains("bronzeworks") || l.contains("bronzlworks") || l.contains("bronziworks") || l.contains("smithy") || l.contains("forge") {
         RoomKind::Bronzeworks
@@ -105,10 +116,11 @@ pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
     }
 }
 
-/// Official PoE 2 Vaal Temple direct-neighbor compatibility matrix (derived from game rules + Atziri Temple Editor).
+/// Official PoE 2 Vaal Temple direct-neighbor compatibility matrix (cross-checked with
+/// HonorCodes/a-temple-solver rooms.mjs).
 pub fn is_neighbor_allowed(a: RoomKind, b: RoomKind) -> bool {
     use RoomKind::*;
-    if a == Path || b == Path {
+    if a == Path || b == Path || a == RoyalAccess || b == RoyalAccess {
         return true;
     }
     if a == b {
@@ -119,21 +131,167 @@ pub fn is_neighbor_allowed(a: RoomKind, b: RoomKind) -> bool {
         (x, y),
         (Guardhouse, Commander)
             | (Guardhouse, Armoury)
-            | (Guardhouse, Synthflesh)
             | (Guardhouse, Spymaster)
+            | (Guardhouse, Synthflesh)
+            | (Commander, TranscendentBarracks)
             | (Armoury, Bronzeworks)
+            | (Armoury, LegionBarracks)
             | (Armoury, Alchemy)
             | (Bronzeworks, GolemWorks)
+            | (Generator, Thaumaturge)
+            | (Generator, Sacrificial)
+            | (Spymaster, LegionBarracks)
+            | (LegionBarracks, Synthflesh)
+            | (Synthflesh, TranscendentBarracks)
             | (Synthflesh, FleshSurgeon)
             | (Alchemy, Thaumaturge)
             | (Thaumaturge, Corruption)
             | (Thaumaturge, Sacrificial)
             | (Corruption, Sacrificial)
-            | (Generator, Sacrificial)
     )
 }
 
-/// Checks PoE 2's hard illegal placement rules (Unique room + T-R-T max-1-neighbor rules).
+/// Rooms that upgrade `target` directly by adjacency (from HonorCodes/a-temple-solver rooms.mjs).
+fn upgrades_room(target: RoomKind, source: RoomKind) -> bool {
+    use RoomKind::*;
+    match target {
+        Guardhouse => matches!(source, Commander | Armoury),
+        Commander => matches!(source, Guardhouse | TranscendentBarracks),
+        Armoury => matches!(source, Bronzeworks | Alchemy),
+        Bronzeworks => source == GolemWorks,
+        LegionBarracks => source == Armoury,
+        Synthflesh => source == FleshSurgeon,
+        FleshSurgeon => source == Synthflesh,
+        Alchemy => source == Thaumaturge,
+        Thaumaturge => source == Sacrificial,
+        Corruption => matches!(source, Thaumaturge | Sacrificial),
+        Generator => matches!(source, Thaumaturge | Sacrificial),
+        _ => false,
+    }
+}
+
+/// Rooms that convert `target` directly by adjacency (Garrison <-> Spymaster / Synthflesh).
+fn converts_room(target: RoomKind, source: RoomKind) -> bool {
+    use RoomKind::*;
+    matches!(
+        (target, source),
+        (Guardhouse, Spymaster | Synthflesh)
+            | (Spymaster, Guardhouse)
+            | (Synthflesh, Guardhouse | LegionBarracks)
+    )
+}
+
+fn paired_room(r: RoomKind) -> Option<RoomKind> {
+    use RoomKind::*;
+    match r {
+        Alchemy => Some(Armoury),
+        Armoury => Some(Alchemy),
+        Thaumaturge => Some(Corruption),
+        Corruption => Some(Thaumaturge),
+        _ => None,
+    }
+}
+
+fn resolve_tile_room(
+    grid: &[[TempleTile; 9]; 9],
+    placed_kinds: &[[Option<RoomKind>; 9]; 9],
+    ru: usize,
+    rv: usize,
+) -> Option<RoomKind> {
+    placed_kinds[ru][rv].or_else(|| match grid[ru][rv].kind {
+        TileKind::Guardhouse => Some(RoomKind::Guardhouse),
+        TileKind::Commander => Some(RoomKind::Commander),
+        TileKind::Path => Some(RoomKind::Path),
+        TileKind::ContentRoom => Some(RoomKind::Other),
+        _ => None,
+    })
+}
+
+/// Returns true if a `Commander` is reachable from `(start_u, start_v)` walking through
+/// non-Path Content Rooms (mirrors `commanderInChain` in HonorCodes/a-temple-solver).
+fn commander_in_chain(
+    grid: &[[TempleTile; 9]; 9],
+    placed_kinds: &[[Option<RoomKind>; 9]; 9],
+    start_u: usize,
+    start_v: usize,
+) -> bool {
+    let mut visited = [[false; 9]; 9];
+    let mut q = VecDeque::new();
+    visited[start_u][start_v] = true;
+    q.push_back((start_u, start_v));
+    while let Some((cu, cv)) = q.pop_front() {
+        let Some(rk) = resolve_tile_room(grid, placed_kinds, cu, cv) else {
+            continue;
+        };
+        if rk == RoomKind::Commander {
+            return true;
+        }
+        if rk == RoomKind::Path {
+            continue;
+        }
+        for &d in &ALL_DIRS {
+            let (du, dv) = dir_delta(d);
+            let nu = cu as i32 + du;
+            let nv = cv as i32 + dv;
+            if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                let (nu, nv) = (nu as usize, nv as usize);
+                if visited[nu][nv] {
+                    continue;
+                }
+                if let Some(nr) = resolve_tile_room(grid, placed_kinds, nu, nv) {
+                    if is_neighbor_allowed(rk, nr) {
+                        visited[nu][nv] = true;
+                        q.push_back((nu, nv));
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Away from a Path, a room can only attach to `source` if one upgrades/converts the other
+/// and `source` still has an open upgrade slot (mirrors `gainsNothing` in a-temple-solver).
+pub fn gains_nothing(
+    grid: &[[TempleTile; 9]; 9],
+    placed_kinds: &[[Option<RoomKind>; 9]; 9],
+    from_u: usize,
+    from_v: usize,
+    cand: RoomKind,
+) -> bool {
+    let Some(source) = resolve_tile_room(grid, placed_kinds, from_u, from_v) else {
+        return true;
+    };
+    if source == RoomKind::Path
+        || source == RoomKind::RoyalAccess
+        || upgrades_room(cand, source)
+        || converts_room(cand, source)
+    {
+        return false;
+    }
+    if !upgrades_room(source, cand) {
+        return true;
+    }
+    let slot_limit = if source == RoomKind::Alchemy { 2 } else { 1 };
+    let mut existing = 0usize;
+    for &d in &ALL_DIRS {
+        let (du, dv) = dir_delta(d);
+        let nu = from_u as i32 + du;
+        let nv = from_v as i32 + dv;
+        if (0..9).contains(&nu) && (0..9).contains(&nv) {
+            let (nu, nv) = (nu as usize, nv as usize);
+            if let Some(nr) = resolve_tile_room(grid, placed_kinds, nu, nv) {
+                if nr == cand && is_neighbor_allowed(source, nr) {
+                    existing += 1;
+                }
+            }
+        }
+    }
+    existing >= slot_limit
+}
+
+/// Checks PoE 2's hard illegal placement rules (Unique room, pairedRoom bidirectional,
+/// Synthflesh Tier-I Guardhouse, Spymaster/Commander chain, Generator exit, and same-type rules).
 pub fn violates_trt_or_unique(
     grid: &[[TempleTile; 9]; 9],
     u: usize,
@@ -153,15 +311,7 @@ pub fn violates_trt_or_unique(
         }
     }
 
-    let tile_room = |ru: usize, rv: usize| -> Option<RoomKind> {
-        placed_kinds[ru][rv].or_else(|| match grid[ru][rv].kind {
-            TileKind::Guardhouse => Some(Guardhouse),
-            TileKind::Commander => Some(Commander),
-            TileKind::Path => Some(Path),
-            TileKind::ContentRoom => Some(Other),
-            _ => None,
-        })
-    };
+    let tile_room = |ru: usize, rv: usize| resolve_tile_room(grid, placed_kinds, ru, rv);
 
     let mut neighbors = Vec::with_capacity(4);
     for &d in &ALL_DIRS {
@@ -169,7 +319,7 @@ pub fn violates_trt_or_unique(
         let nu = u as i32 + du;
         let nv = v as i32 + dv;
         if (0..9).contains(&nu) && (0..9).contains(&nv) {
-            neighbors.push((nu as usize, nv as usize));
+            neighbors.push((nu as usize, nv as usize, d));
         }
     }
 
@@ -188,15 +338,59 @@ pub fn violates_trt_or_unique(
         cnt
     };
 
-    for &(nu, nv) in &neighbors {
+    // Generator requires at least one ORIGINAL (non-converted) Path with a door pointing into it
+    if cand == Generator {
+        let has_path_exit = neighbors.iter().any(|&(nu, nv, d)| {
+            tile_room(nu, nv) == Some(Path)
+                && !grid[nu][nv].converted
+                && (grid[nu][nv].doors & opp_dir(d)) != 0
+        });
+        if !has_path_exit {
+            return true;
+        }
+    }
+
+    // Bidirectional pairedRoom check (Alchemy<->Armoury, Thaumaturge<->Corruption)
+    if let Some(blocked) = paired_room(cand) {
+        let adj_blocked = neighbors
+            .iter()
+            .filter(|&&(nu, nv, _)| tile_room(nu, nv) == Some(blocked))
+            .count();
+        if adj_blocked > 1 {
+            return true;
+        }
+        for &(nu, nv, _) in &neighbors {
+            if tile_room(nu, nv) == Some(blocked) && count_around(nu, nv, cand) >= 1 {
+                return true;
+            }
+        }
+    }
+
+    for &(nu, nv, _) in &neighbors {
         let Some(nr) = tile_room(nu, nv) else { continue };
         // Same room directly touching is forbidden
         if nr == cand && cand != Path {
             return true;
         }
-        // T-R-T rules verified from PoE 2 & Atziri Temple Editor
+        // T-R-T & conversion rules verified from PoE 2 & HonorCodes/a-temple-solver
         match (cand, nr) {
-            (Thaumaturge, Corruption) if count_around(nu, nv, Thaumaturge) >= 1 => return true,
+            // Synthflesh Lab can ONLY convert a Tier I Guardhouse
+            (Synthflesh, Guardhouse) if grid[nu][nv].tier > 1 => return true,
+            // Spymaster cannot touch a Guardhouse that is in a chain with a Commander
+            (Spymaster, Guardhouse)
+                if count_around(nu, nv, Spymaster) >= 1
+                    || count_around(nu, nv, Commander) >= 1
+                    || commander_in_chain(grid, placed_kinds, nu, nv) =>
+            {
+                return true
+            }
+            (Guardhouse, Spymaster)
+                if neighbors.iter().any(|&(au, av, _)| {
+                    matches!(tile_room(au, av), Some(Synthflesh | Commander))
+                }) =>
+            {
+                return true
+            }
             (Armoury, Guardhouse)
                 if count_around(nu, nv, Armoury) >= 1
                     || count_around(nu, nv, Synthflesh) >= 1 =>
@@ -209,14 +403,7 @@ pub fn violates_trt_or_unique(
             {
                 return true
             }
-            (Spymaster, Guardhouse)
-                if count_around(nu, nv, Spymaster) >= 1
-                    || count_around(nu, nv, Commander) >= 1 =>
-            {
-                return true
-            }
             (Commander, Guardhouse) if count_around(nu, nv, Spymaster) >= 1 => return true,
-            (Alchemy, Armoury) if count_around(nu, nv, Alchemy) >= 1 => return true,
             _ => {}
         }
     }
@@ -240,6 +427,10 @@ pub struct TempleTile {
     pub doors: u8,
     /// PoE 2 live placement highlight: 0 = none/blocked, 1 = dim green valid, 2 = bright green synergy
     pub valid_green: u8,
+    /// True if this Path was converted from a lost room (links rooms, cannot anchor new Path/Generator)
+    pub converted: bool,
+    /// Room tier (1..=4); used e.g. to enforce Synthflesh only converting Tier I Guardhouse
+    pub tier: u8,
     pub screen_x: i32,
     pub screen_y: i32,
 }
@@ -250,6 +441,8 @@ impl Default for TempleTile {
             kind: TileKind::Empty,
             doors: 0,
             valid_green: 0,
+            converted: false,
+            tier: 1,
             screen_x: 0,
             screen_y: 0,
         }
@@ -325,11 +518,11 @@ fn compute_connected_and_frontier(
         }
     }
 
-    // Open frontier: empty cells adjacent to a connected tile with an open door pointing into them
+    // Open frontier: empty cells adjacent to a connected, non-converted tile with an open door pointing into them
     let mut frontier = Vec::new();
     for u in 0..9 {
         for v in 0..9 {
-            if !connected[u][v] {
+            if !connected[u][v] || (grid[u][v].converted && !(u == 0 && v == 4)) {
                 continue;
             }
             let cur = grid[u][v];
@@ -543,18 +736,33 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
         }
         let kind = classify_room_card(&c.name, false);
         let tip = match kind {
+            RoomKind::RoyalAccess => format!(
+                "{} (#{}): NO la conectes si no puedes llegar también a Atziri (E1) en el mismo run",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::LegionBarracks => format!(
+                "{} (#{}): conecta a Armoury, Spymaster o Synthflesh (NO a Commander)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::TranscendentBarracks => format!(
+                "{} (#{}): conecta a Synthflesh o Commander (sube con energía Generator)",
+                c.name,
+                c.slot + 1
+            ),
             RoomKind::Guardhouse => format!(
-                "{} (#{}): NO pegar a otra Guardhouse; ponla junto a Commander (T3=3), Armoury, Synthflesh o Spymaster",
+                "{} (#{}): NO pegar a otra Guardhouse; ponla junto a Commander (T3=3), Armoury, Synthflesh (T1) o Spymaster",
                 c.name,
                 c.slot + 1
             ),
             RoomKind::Commander => format!(
-                "{} (#{}): SOLO Path/Guardhouse (máx. 1 sin Spymaster); T3 con 3 Guardhouse",
+                "{} (#{}): SOLO Path/Guardhouse/Transcendent (NO con Spymaster en cadena); T3 con 3 Guardhouse",
                 c.name,
                 c.slot + 1
             ),
             RoomKind::Armoury => format!(
-                "{} (#{}): junto a Bronzeworks/Alchemy o Guardhouse (máx. 1 Armoury y NO con Synthflesh)",
+                "{} (#{}): junto a Bronzeworks/Alchemy/Legion o Guardhouse (máx. 1 Armoury por socio y NO con Synthflesh)",
                 c.name,
                 c.slot + 1
             ),
@@ -564,17 +772,17 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
                 c.slot + 1
             ),
             RoomKind::Generator => format!(
-                "{} (#{}): conecta a Path/Sacrificial; da energía en radio 3/4/5 a Smithy/Synthflesh/Golem Works",
+                "{} (#{}): exige salida directa de Path original (no convertida); conecta a Thaumaturge/Sacrificial",
                 c.name,
                 c.slot + 1
             ),
             RoomKind::Spymaster => format!(
-                "{} (#{}): junto a Path/Guardhouse (máx. 1 Spymaster, NO con Commander) -> Legion Barracks",
+                "{} (#{}): junto a Path/Guardhouse (prohibido si hay Commander en cadena) -> Legion Barracks",
                 c.name,
                 c.slot + 1
             ),
             RoomKind::Synthflesh => format!(
-                "{} (#{}): junto a Flesh Surgeon/Generator/Guardhouse (NO con Armoury) -> Transcendent Barracks",
+                "{} (#{}): SOLO convierte Guardhouse Tier I (antes de Commander/Armoury); NO con Armoury",
                 c.name,
                 c.slot + 1
             ),
@@ -594,7 +802,7 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
                 c.slot + 1
             ),
             RoomKind::Thaumaturge => format!(
-                "{} (#{}): junto a Sacrificial (T2/T3), Alchemy o Corruption (máx. 1 por Corruption)",
+                "{} (#{}): junto a Sacrificial, Alchemy, Generator o Corruption (máx. 1 por Corruption)",
                 c.name,
                 c.slot + 1
             ),
@@ -618,6 +826,62 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
         tips.push(tip);
     }
     tips
+}
+
+/// Cross-checks live PoE 2 green highlights against connected Path tiles when a single
+/// Path card is selected, flagging any Path that used to be a room (`converted = true`).
+/// Mirrors `pathConflicts` in HonorCodes/a-temple-solver (MPL-2.0).
+pub fn mark_path_conflicts(grid: &mut [[TempleTile; 9]; 9], path_card_doors: u8) -> usize {
+    if path_card_doors == 0 {
+        return 0;
+    }
+    let (connected, _) = compute_connected_and_frontier(grid);
+    let mut highlighted = 0usize;
+    let mut blocked_sources: Vec<(usize, usize)> = Vec::new();
+
+    for u in 0..9usize {
+        for v in 0..9usize {
+            if grid[u][v].kind != TileKind::Empty {
+                continue;
+            }
+            let mut sources: Vec<(usize, usize)> = Vec::new();
+            for &d in &ALL_DIRS {
+                if (path_card_doors & d) == 0 {
+                    continue;
+                }
+                let (du, dv) = dir_delta(d);
+                let nu = u as i32 + du;
+                let nv = v as i32 + dv;
+                if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                    let (nu, nv) = (nu as usize, nv as usize);
+                    if connected[nu][nv] && grid[nu][nv].kind == TileKind::Path {
+                        sources.push((nu, nv));
+                    }
+                }
+            }
+            if grid[u][v].valid_green > 0 {
+                if sources.is_empty() {
+                    // Highlights don't match this card (e.g. a different card is selected)
+                    return 0;
+                }
+                highlighted += 1;
+            } else if sources.len() == 1 && sources[0] != (0, 4) {
+                blocked_sources.push(sources[0]);
+            }
+        }
+    }
+
+    if highlighted < 3 {
+        return 0;
+    }
+    let mut marked = 0usize;
+    for (su, sv) in blocked_sources {
+        if !grid[su][sv].converted {
+            grid[su][sv].converted = true;
+            marked += 1;
+        }
+    }
+    marked
 }
 
 pub fn solve_fastest_to_atziri(
@@ -785,7 +1049,9 @@ pub fn solve_fastest_to_atziri(
                         let nb = final_grid[nu][nv];
                         match placed_kinds[nu][nv] {
                             Some(RoomKind::Path)
-                                if post_conn[nu][nv] && (nb.doors & opp_dir(d)) != 0 =>
+                                if post_conn[nu][nv]
+                                    && (nb.doors & opp_dir(d)) != 0
+                                    && (cand_kind != RoomKind::Generator || !nb.converted) =>
                             {
                                 score += 10;
                                 has_anchor = true;
@@ -793,7 +1059,8 @@ pub fn solve_fastest_to_atziri(
                             Some(nr)
                                 if nr != RoomKind::Path
                                     && nr != RoomKind::Other
-                                    && is_neighbor_allowed(cand_kind, nr) =>
+                                    && is_neighbor_allowed(cand_kind, nr)
+                                    && !gains_nothing(&final_grid, &placed_kinds, nu, nv, cand_kind) =>
                             {
                                 score += 35;
                                 has_anchor = true;
@@ -1062,5 +1329,97 @@ mod tests {
         // Sealed Vault only connects to Path
         assert!(!is_neighbor_allowed(RoomKind::SealedVault, RoomKind::Guardhouse));
         assert!(is_neighbor_allowed(RoomKind::SealedVault, RoomKind::Path));
+    }
+
+    #[test]
+    fn test_a_temple_solver_verified_rules() {
+        // Thaumaturge <-> Generator & converted barracks links
+        assert!(is_neighbor_allowed(RoomKind::Thaumaturge, RoomKind::Generator));
+        assert!(is_neighbor_allowed(RoomKind::LegionBarracks, RoomKind::Armoury));
+        assert!(is_neighbor_allowed(RoomKind::LegionBarracks, RoomKind::Synthflesh));
+        assert!(is_neighbor_allowed(RoomKind::TranscendentBarracks, RoomKind::Commander));
+        assert!(!is_neighbor_allowed(RoomKind::LegionBarracks, RoomKind::Commander));
+        assert!(is_neighbor_allowed(RoomKind::RoyalAccess, RoomKind::Guardhouse));
+
+        // Synthflesh ONLY converts a Tier I Guardhouse
+        let mut grid = empty_grid();
+        let mut placed = [[None; 9]; 9];
+        grid[3][3] = TempleTile { kind: TileKind::Guardhouse, tier: 2, ..grid[3][3] };
+        placed[3][3] = Some(RoomKind::Guardhouse);
+        assert!(violates_trt_or_unique(&grid, 3, 4, RoomKind::Synthflesh, &placed));
+        grid[3][3].tier = 1;
+        assert!(!violates_trt_or_unique(&grid, 3, 4, RoomKind::Synthflesh, &placed));
+
+        // Spymaster blocked when Commander is connected in a chain (even non-adjacent)
+        let grid2 = empty_grid();
+        let mut placed2 = [[None; 9]; 9];
+        placed2[1][4] = Some(RoomKind::Commander);
+        placed2[2][4] = Some(RoomKind::Guardhouse);
+        placed2[2][5] = Some(RoomKind::Armoury);
+        placed2[3][5] = Some(RoomKind::Bronzeworks);
+        assert!(violates_trt_or_unique(&grid2, 3, 4, RoomKind::Spymaster, &placed2));
+
+        // Bidirectional pairedRoom: second Armoury next to Alchemy, second Corruption next to Thaumaturge
+        let grid3 = empty_grid();
+        let mut placed3 = [[None; 9]; 9];
+        placed3[4][4] = Some(RoomKind::Alchemy);
+        placed3[4][5] = Some(RoomKind::Armoury);
+        assert!(violates_trt_or_unique(&grid3, 4, 3, RoomKind::Armoury, &placed3));
+        placed3[6][4] = Some(RoomKind::Thaumaturge);
+        placed3[6][5] = Some(RoomKind::Corruption);
+        assert!(violates_trt_or_unique(&grid3, 6, 3, RoomKind::Corruption, &placed3));
+
+        // Generator needs an ORIGINAL (non-converted) Path with a door pointing into it
+        let mut grid4 = empty_grid();
+        let mut placed4 = [[None; 9]; 9];
+        grid4[2][2] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SW, converted: false, ..grid4[2][2] };
+        placed4[2][2] = Some(RoomKind::Path);
+        assert!(!violates_trt_or_unique(&grid4, 3, 2, RoomKind::Generator, &placed4)); // NE points at (3,2)
+        assert!(violates_trt_or_unique(&grid4, 2, 3, RoomKind::Generator, &placed4)); // NW closed
+        grid4[2][2].converted = true;
+        assert!(violates_trt_or_unique(&grid4, 3, 2, RoomKind::Generator, &placed4)); // converted Path rejected
+
+        // gains_nothing away from a Path
+        let grid5 = empty_grid();
+        let mut placed5 = [[None; 9]; 9];
+        placed5[4][4] = Some(RoomKind::Bronzeworks);
+        placed5[4][5] = Some(RoomKind::GolemWorks);
+        assert!(gains_nothing(&grid5, &placed5, 4, 4, RoomKind::GolemWorks));
+        assert!(!gains_nothing(&grid5, &placed5, 4, 4, RoomKind::Armoury)); // Armoury <-> Bronzeworks upgrades Armoury
+    }
+
+    #[test]
+    fn test_mark_path_conflicts_flags_converted_path() {
+        let mut g = empty_grid();
+        // Connected backbone along v=4: (0,4) -> (1,4) -> (2,4) -> (3,4)
+        // Selected Path card enters from SW (DIR_SW).
+        // Empty cells directly NE of valid Paths:
+        //  (1,5) from (0,5) [green]
+        //  (1,3) from (0,3) [green]
+        //  (1,6) from (0,6) [green]
+        //  (3,4) from (2,4) [NOT green -> (2,4) must be flagged converted!]
+        g[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_NW | DIR_SE, ..g[0][4] };
+        g[0][3] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_NW, ..g[0][3] };
+        g[0][5] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_NW | DIR_SE, ..g[0][5] };
+        g[0][6] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SE, ..g[0][6] };
+        g[1][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SW, ..g[1][4] };
+        g[2][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SW, ..g[2][4] };
+
+        g[1][3].valid_green = 1;
+        g[1][5].valid_green = 1;
+        g[1][6].valid_green = 1;
+        g[3][4].valid_green = 0;
+
+        // Guard: mismatched highlight at unconnected (7,7) must abort cleanly
+        g[7][7].valid_green = 1;
+        assert_eq!(mark_path_conflicts(&mut g, DIR_SW), 0);
+        assert!(!g[2][4].converted);
+        g[7][7].valid_green = 0;
+
+        // Matching highlights: (2,4) flagged converted!
+        let marked = mark_path_conflicts(&mut g, DIR_SW);
+        assert_eq!(marked, 1);
+        assert!(g[2][4].converted);
+        assert!(!g[1][4].converted);
     }
 }
