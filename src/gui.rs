@@ -9,10 +9,10 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL,
+    FW_SEMIBOLD, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
@@ -26,9 +26,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 
-const WIN_W: i32 = 640;
-const WIN_H: i32 = 560;
-const RUMOURS_VISIBLE: usize = 6;
+const WIN_W: i32 = 656;
+const WIN_H: i32 = 582;
+const LIST_VISIBLE: usize = 5;
+
+// PoE 2 obsidian / aged bronze / gold / Vaal cyan palette
+const C_BG: (u8, u8, u8) = (16, 17, 20);
+const C_SURFACE: (u8, u8, u8) = (24, 26, 31);
+const C_SUNKEN: (u8, u8, u8) = (18, 20, 24);
+const C_BORDER: (u8, u8, u8) = (59, 52, 41);
+const C_BORDER_SUBTLE: (u8, u8, u8) = (44, 42, 38);
+const C_GOLD: (u8, u8, u8) = (226, 184, 94);
+const C_GOLD_BRIGHT: (u8, u8, u8) = (250, 224, 148);
+const C_GOLD_DIM: (u8, u8, u8) = (158, 128, 72);
+const C_GOLD_FILL: (u8, u8, u8) = (54, 44, 22);
+const C_CYAN: (u8, u8, u8) = (90, 200, 232);
+const C_CYAN_BRIGHT: (u8, u8, u8) = (160, 234, 255);
+const C_CYAN_FILL: (u8, u8, u8) = (18, 44, 56);
+const C_TEXT: (u8, u8, u8) = (234, 230, 221);
+const C_TEXT_SOFT: (u8, u8, u8) = (196, 191, 180);
+const C_TEXT_MUTED: (u8, u8, u8) = (155, 150, 140);
+const C_TEXT_FAINT: (u8, u8, u8) = (118, 114, 106);
+const C_GREEN: (u8, u8, u8) = (120, 214, 150);
+const C_RED: (u8, u8, u8) = (235, 110, 110);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
@@ -80,30 +100,69 @@ static GUI_SHARED: Mutex<Option<GuiShared>> = Mutex::new(None);
 static GUI_HWND: Mutex<Option<isize>> = Mutex::new(None);
 static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
 static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
-static RUMOURS_SCROLL: Mutex<usize> = Mutex::new(0);
+static LIST_SCROLL: Mutex<usize> = Mutex::new(0);
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 
-const BTN_RECTS: [(i32, i32, i32, i32); 6] = [
-    (18, 160, 134, 198),
-    (142, 160, 254, 198),
-    (262, 160, 374, 198),
-    (382, 160, 456, 198),
-    (464, 160, 534, 198),
-    (542, 160, 614, 198),
+// Header mechanic switch: Runas | Templo (aligned flush to x=620)
+const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (440, 20, 526, 46);
+const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (530, 20, 616, 46);
+
+// Action bar: 1 primary CTA + 2 quiet utility buttons (aligned flush to x=20..620)
+const ACTION_RECTS: [(i32, i32, i32, i32); 3] = [
+    (20, 134, 248, 174),  // 0: Primary Escanear
+    (260, 134, 434, 174), // 1: Precios
+    (446, 134, 620, 174), // 2: Actualizar
 ];
 
+// Underline navigation tabs
+const TAB_RECTS: [(i32, i32, i32, i32); 4] = [
+    (20, 190, 108, 222),  // 3: Resumen
+    (116, 190, 204, 222), // 4: Rumores
+    (212, 190, 290, 222), // 5: Templo
+    (298, 190, 370, 222), // 6: Teclas
+];
+
+// Hotkeys tab buttons
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
-    (360, 256, 540, 290),
-    (360, 304, 540, 338),
-    (360, 352, 540, 386),
+    (406, 272, 594, 306),
+    (406, 320, 594, 354),
+    (406, 368, 594, 402),
 ];
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (30, 410, 290, 444);
-const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (412, 19, 508, 43);
-const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (512, 19, 606, 43);
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (34, 424, 314, 458);
 
-fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+fn rgb(c: (u8, u8, u8)) -> COLORREF {
+    COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
+}
+
+unsafe fn draw_round_box(
+    hdc: HDC,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    radius: i32,
+    fill: (u8, u8, u8),
+    border: (u8, u8, u8),
+) {
+    let br = CreateSolidBrush(rgb(fill));
+    let pen = CreatePen(PS_SOLID, 1, rgb(border));
+    let ob = SelectObject(hdc, br);
+    let op = SelectObject(hdc, pen);
+    let _ = RoundRect(hdc, l, t, r, b, radius, radius);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(br);
+    let _ = DeleteObject(pen);
+}
+
+unsafe fn draw_hline(hdc: HDC, x0: i32, x1: i32, y: i32, color: (u8, u8, u8), width: i32) {
+    let pen = CreatePen(PS_SOLID, width, rgb(color));
+    let op = SelectObject(hdc, pen);
+    let _ = MoveToEx(hdc, x0, y, None);
+    let _ = LineTo(hdc, x1, y);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(pen);
 }
 
 pub fn notify_gui_update() {
@@ -157,7 +216,7 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
         RegisterClassExW(&wc);
 
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let title = format!("RunePolle v{} — PoE 2 Expedition", crate::updater::CURRENT_VERSION);
+        let title = format!("RunePOE2 v{}", crate::updater::CURRENT_VERSION);
         let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
 
         let hwnd = CreateWindowExW(
@@ -191,28 +250,34 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
     Ok(())
 }
 
+fn in_rect(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
+    x >= r.0 && x <= r.2 && y >= r.1 && y <= r.3
+}
+
 fn hit_button(x: i32, y: i32) -> Option<usize> {
-    let (ml1, mt1, mr1, mb1) = MODE_RUNAS_RECT;
-    if x >= ml1 && x <= mr1 && y >= mt1 && y <= mb1 {
+    if in_rect(x, y, MODE_RUNAS_RECT) {
         return Some(30);
     }
-    let (ml2, mt2, mr2, mb2) = MODE_TEMPLO_RECT;
-    if x >= ml2 && x <= mr2 && y >= mt2 && y <= mb2 {
+    if in_rect(x, y, MODE_TEMPLO_RECT) {
         return Some(31);
     }
-    for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
-        if x >= l && x <= r && y >= t && y <= b {
+    for (idx, &r) in ACTION_RECTS.iter().enumerate() {
+        if in_rect(x, y, r) {
             return Some(idx);
         }
     }
+    for (idx, &r) in TAB_RECTS.iter().enumerate() {
+        if in_rect(x, y, r) {
+            return Some(3 + idx);
+        }
+    }
     if *ACTIVE_TAB.lock().unwrap() == ActiveTab::Hotkeys {
-        for (idx, &(l, t, r, b)) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
-            if x >= l && x <= r && y >= t && y <= b {
+        for (idx, &r) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
+            if in_rect(x, y, r) {
                 return Some(10 + idx);
             }
         }
-        let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
-        if x >= rl && x <= rr && y >= rt && y <= rb {
+        if in_rect(x, y, HOTKEY_RESET_RECT) {
             return Some(20);
         }
     }
@@ -277,8 +342,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         set_status_and_log(
             &shared.state,
             StatusKind::Error,
-            format!("La tecla {key_name} ya está en uso"),
-            Some(format!("Tecla {key_name} duplicada — elige otra")),
+            format!("La tecla {key_name} ya está en uso. Elige otra diferente."),
+            Some(format!("Tecla {key_name} duplicada; elige otra")),
         );
         crate::overlay::notify_reload_hotkeys();
         return;
@@ -312,7 +377,7 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         &shared.state,
         StatusKind::Ready,
         format!("{action} asignado a {key_name}"),
-        Some(format!("Tecla {action} -> {key_name}")),
+        Some(format!("Tecla {action} asignada a {key_name}")),
     );
 }
 
@@ -375,34 +440,24 @@ unsafe extern "system" fn gui_wnd_proc(
                             }
                             3 => {
                                 cancel_capture_if_active();
-                                let mut tab = ACTIVE_TAB.lock().unwrap();
-                                *tab = if *tab == ActiveTab::Rumours {
-                                    ActiveTab::Main
-                                } else {
-                                    *RUMOURS_SCROLL.lock().unwrap() = 0;
-                                    ActiveTab::Rumours
-                                };
+                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Main;
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             4 => {
                                 cancel_capture_if_active();
-                                let mut tab = ACTIVE_TAB.lock().unwrap();
-                                *tab = if *tab == ActiveTab::TempleGuide {
-                                    ActiveTab::Main
-                                } else {
-                                    *RUMOURS_SCROLL.lock().unwrap() = 0;
-                                    ActiveTab::TempleGuide
-                                };
+                                *LIST_SCROLL.lock().unwrap() = 0;
+                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Rumours;
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             5 => {
                                 cancel_capture_if_active();
-                                let mut tab = ACTIVE_TAB.lock().unwrap();
-                                *tab = if *tab == ActiveTab::Hotkeys {
-                                    ActiveTab::Main
-                                } else {
-                                    ActiveTab::Hotkeys
-                                };
+                                *LIST_SCROLL.lock().unwrap() = 0;
+                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::TempleGuide;
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            6 => {
+                                cancel_capture_if_active();
+                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Hotkeys;
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             10..=12 => {
@@ -430,7 +485,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Ready,
-                                    "Teclas restauradas (F7 / F9 / F10)",
+                                    "Teclas restauradas a F7, F9 y F10",
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
@@ -444,9 +499,9 @@ unsafe extern "system" fn gui_wnd_proc(
                                 }
                                 crate::overlay::clear_overlay();
                                 let (label, msg) = if idx == 30 {
-                                    ("Modo: Runas (Expedition)", "Cambiado a modo Runas (Expedition)")
+                                    ("Modo Runas activo", "Cambiado a modo Runas")
                                 } else {
-                                    ("Modo: Templo Vaal", "Cambiado a modo Templo Vaal")
+                                    ("Modo Templo Vaal activo", "Cambiado a modo Templo Vaal")
                                 };
                                 set_status_and_log(
                                     &shared.state,
@@ -478,7 +533,6 @@ unsafe extern "system" fn gui_wnd_proc(
                 }
                 *PENDING_MOD_VK.lock().unwrap() = None;
                 if vk == 0x1B {
-                    // Escape cancels capture
                     *CAPTURING_SLOT.lock().unwrap() = None;
                     crate::overlay::notify_reload_hotkeys();
                     let _ = InvalidateRect(hwnd, None, false);
@@ -496,7 +550,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Error,
-                                    "Ctrl+Shift+Q está reservado para salir",
+                                    "Ctrl+Shift+Q está reservado para salir. Elige otra tecla.",
                                     None,
                                 );
                             }
@@ -541,8 +595,8 @@ unsafe extern "system" fn gui_wnd_proc(
                 } else {
                     crate::temple_guide::TEMPLE_GUIDE.len()
                 };
-                let max_scroll = total.saturating_sub(RUMOURS_VISIBLE);
-                let mut sc = RUMOURS_SCROLL.lock().unwrap();
+                let max_scroll = total.saturating_sub(LIST_VISIBLE);
+                let mut sc = LIST_SCROLL.lock().unwrap();
                 if delta < 0 {
                     *sc = (*sc + 2).min(max_scroll);
                 } else if delta > 0 {
@@ -564,29 +618,30 @@ unsafe extern "system" fn gui_wnd_proc(
     }
 }
 
-unsafe fn draw_text_centered(hdc: windows::Win32::Graphics::Gdi::HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
-    let mut rect = RECT {
-        left: l,
-        top: t,
-        right: r,
-        bottom: b,
-    };
+unsafe fn draw_text_centered(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
+    let mut rect = RECT { left: l, top: t, right: r, bottom: b };
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     DrawTextW(
         hdc,
         &mut wide,
         &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
 }
 
-unsafe fn draw_text_line(hdc: windows::Win32::Graphics::Gdi::HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
-    let mut rect = RECT {
-        left: l,
-        top: t,
-        right: r,
-        bottom: b,
-    };
+unsafe fn draw_text_right(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
+    let mut rect = RECT { left: l, top: t, right: r, bottom: b };
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(
+        hdc,
+        &mut wide,
+        &mut rect,
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+}
+
+unsafe fn draw_text_line(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
+    let mut rect = RECT { left: l, top: t, right: r, bottom: b };
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     DrawTextW(
         hdc,
@@ -594,6 +649,49 @@ unsafe fn draw_text_line(hdc: windows::Win32::Graphics::Gdi::HDC, text: &str, l:
         &mut rect,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
+}
+
+unsafe fn draw_scrollbar(
+    hdc: HDC,
+    x: i32,
+    top: i32,
+    bottom: i32,
+    total: usize,
+    visible: usize,
+    scroll: usize,
+    accent: (u8, u8, u8),
+) {
+    if total <= visible {
+        return;
+    }
+    let track_h = (bottom - top).max(1);
+    draw_round_box(hdc, x, top, x + 6, bottom, 4, (28, 30, 36), (38, 40, 46));
+    let thumb_h = ((track_h as f32) * (visible as f32 / total as f32))
+        .round()
+        .max(24.0) as i32;
+    let max_scroll = (total - visible).max(1) as f32;
+    let ratio = (scroll as f32 / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = top + ((track_h - thumb_h) as f32 * ratio).round() as i32;
+    draw_round_box(hdc, x, thumb_y, x + 6, thumb_y + thumb_h, 4, accent, accent);
+}
+
+unsafe fn make_font(height: i32, weight: i32, face: PCWSTR) -> windows::Win32::Graphics::Gdi::HFONT {
+    CreateFontW(
+        height,
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        face,
+    )
 }
 
 unsafe fn paint_gui(hwnd: HWND) {
@@ -609,8 +707,8 @@ unsafe fn paint_gui(hwnd: HWND) {
     let hbm = CreateCompatibleBitmap(hdc_screen, cw, ch);
     let old_bm = SelectObject(hdc, hbm);
 
-    // Background
-    let bg = CreateSolidBrush(rgb(16, 18, 24));
+    // Base obsidian background
+    let bg = CreateSolidBrush(rgb(C_BG));
     FillRect(hdc, &client, bg);
     let _ = DeleteObject(bg);
 
@@ -620,87 +718,6 @@ unsafe fn paint_gui(hwnd: HWND) {
             .as_ref()
             .and_then(|s| s.state.lock().ok().map(|st| st.clone()))
     };
-    let hover = *HOVER_BTN.lock().unwrap();
-
-    let font_title = CreateFontW(
-        24,
-        0,
-        0,
-        0,
-        FW_BOLD.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        CLEARTYPE_QUALITY.0 as u32,
-        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-        w!("Segoe UI"),
-    );
-    let font_bold = CreateFontW(
-        15,
-        0,
-        0,
-        0,
-        FW_SEMIBOLD.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        CLEARTYPE_QUALITY.0 as u32,
-        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-        w!("Segoe UI"),
-    );
-    let font_body = CreateFontW(
-        14,
-        0,
-        0,
-        0,
-        FW_NORMAL.0 as i32,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        CLEARTYPE_QUALITY.0 as u32,
-        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-        w!("Segoe UI"),
-    );
-
-    SetBkMode(hdc, TRANSPARENT);
-    let old_font = SelectObject(hdc, font_title);
-
-    // Header Title
-    SetTextColor(hdc, rgb(235, 198, 115));
-    draw_text_line(hdc, "RunePolle", 18, 14, 220, 44);
-
-    // Version badge
-    let badge_bg = CreateSolidBrush(rgb(36, 32, 24));
-    let badge_pen = CreatePen(PS_SOLID, 1, rgb(140, 112, 62));
-    let ob = SelectObject(hdc, badge_bg);
-    let op = SelectObject(hdc, badge_pen);
-    let _ = RoundRect(hdc, 134, 18, 206, 40, 8, 8);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    let _ = DeleteObject(badge_bg);
-    let _ = DeleteObject(badge_pen);
-
-    SelectObject(hdc, font_bold);
-    SetTextColor(hdc, rgb(245, 215, 135));
-    draw_text_line(
-        hdc,
-        &format!("v{}", crate::updater::CURRENT_VERSION),
-        144,
-        18,
-        204,
-        40,
-    );
-
-    // Mechanic mode segmented switch (Runas / Templo)
     let is_temple_mode = {
         let guard = GUI_SHARED.lock().unwrap();
         guard
@@ -708,115 +725,100 @@ unsafe fn paint_gui(hwnd: HWND) {
             .and_then(|s| s.config.lock().ok().map(|c| c.scan_mode == "temple"))
             .unwrap_or(false)
     };
-    let sw_bg = CreateSolidBrush(rgb(12, 14, 20));
-    let sw_pen = CreatePen(PS_SOLID, 1, rgb(60, 66, 84));
-    let ob = SelectObject(hdc, sw_bg);
-    let op = SelectObject(hdc, sw_pen);
-    let _ = RoundRect(hdc, 408, 15, 610, 47, 10, 10);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    let _ = DeleteObject(sw_bg);
-    let _ = DeleteObject(sw_pen);
+    let hover = *HOVER_BTN.lock().unwrap();
+    let accent = if is_temple_mode { C_CYAN } else { C_GOLD };
+    let accent_bright = if is_temple_mode { C_CYAN_BRIGHT } else { C_GOLD_BRIGHT };
+    let accent_fill = if is_temple_mode { C_CYAN_FILL } else { C_GOLD_FILL };
 
+    let font_brand = make_font(26, FW_BOLD.0 as i32, w!("Georgia"));
+    let font_bold = make_font(14, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
+    let font_body = make_font(14, FW_NORMAL.0 as i32, w!("Segoe UI"));
+    let font_small = make_font(13, FW_NORMAL.0 as i32, w!("Segoe UI"));
+
+    SetBkMode(hdc, TRANSPARENT);
+    let old_font = SelectObject(hdc, font_brand);
+
+    // Subtle top accent hairline indicating active mechanic
+    draw_hline(hdc, 0, cw, 0, accent, 2);
+
+    // Header: carved serif wordmark + quiet version text
+    SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+    draw_text_line(hdc, "RunePOE2", 20, 14, 165, 46);
+
+    SelectObject(hdc, font_small);
+    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+    draw_text_line(
+        hdc,
+        &format!("v{}", crate::updater::CURRENT_VERSION),
+        162,
+        22,
+        228,
+        44,
+    );
+
+    // Mode segmented switch: [ Runas | Templo ]
+    draw_round_box(hdc, 436, 16, 620, 50, 9, C_SUNKEN, C_BORDER);
+    SelectObject(hdc, font_bold);
     for (idx, rect, label, active, col_bg, col_border, col_txt) in [
-        (
-            30usize,
-            MODE_RUNAS_RECT,
-            "Runas",
-            !is_temple_mode,
-            rgb(56, 46, 22),
-            rgb(235, 192, 75),
-            rgb(255, 225, 130),
-        ),
-        (
-            31usize,
-            MODE_TEMPLO_RECT,
-            "Templo",
-            is_temple_mode,
-            rgb(18, 44, 56),
-            rgb(80, 210, 245),
-            rgb(145, 235, 255),
-        ),
+        (30usize, MODE_RUNAS_RECT, "Runas", !is_temple_mode, C_GOLD_FILL, C_GOLD, C_GOLD_BRIGHT),
+        (31usize, MODE_TEMPLO_RECT, "Templo", is_temple_mode, C_CYAN_FILL, C_CYAN, C_CYAN_BRIGHT),
     ] {
         let is_hov = hover == Some(idx);
         if active || is_hov {
-            let p_bg = CreateSolidBrush(if active { col_bg } else { rgb(28, 32, 42) });
-            let p_pen = CreatePen(PS_SOLID, 1, if active { col_border } else { rgb(95, 105, 128) });
-            let ob = SelectObject(hdc, p_bg);
-            let op = SelectObject(hdc, p_pen);
-            let _ = RoundRect(hdc, rect.0, rect.1, rect.2, rect.3, 8, 8);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            let _ = DeleteObject(p_bg);
-            let _ = DeleteObject(p_pen);
+            draw_round_box(
+                hdc,
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                7,
+                if active { col_bg } else { (32, 34, 40) },
+                if active { col_border } else { (90, 86, 78) },
+            );
         }
         SetTextColor(
             hdc,
-            if active {
+            rgb(if active {
                 col_txt
             } else if is_hov {
-                rgb(225, 228, 238)
+                C_TEXT
             } else {
-                rgb(138, 146, 162)
-            },
+                C_TEXT_MUTED
+            }),
         );
         draw_text_centered(hdc, label, rect.0, rect.1, rect.2, rect.3);
     }
 
     if let Some(st) = state {
-        SelectObject(hdc, font_body);
-        SetTextColor(hdc, rgb(175, 182, 198));
-        draw_text_line(
-            hdc,
-            &format!("{}  ·  {}", st.league, st.rates_text),
-            18,
-            44,
-            cw - 18,
-            66,
-        );
+        // Subtitle strip: league left, rates right (no middle-dot soup)
+        SelectObject(hdc, font_small);
+        SetTextColor(hdc, rgb(C_TEXT_MUTED));
+        draw_text_line(hdc, &st.league, 20, 48, 280, 68);
+        draw_text_right(hdc, &st.rates_text, 280, 48, cw - 20, 68);
 
-        // Info card
-        let card_bg = CreateSolidBrush(rgb(23, 26, 35));
-        let card_pen = CreatePen(PS_SOLID, 1, rgb(52, 58, 74));
-        let ob = SelectObject(hdc, card_bg);
-        let op = SelectObject(hdc, card_pen);
-        let _ = RoundRect(hdc, 18, 74, cw - 18, 146, 10, 10);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(card_bg);
-        let _ = DeleteObject(card_pen);
-
-        SelectObject(hdc, font_bold);
-        SetTextColor(hdc, rgb(225, 228, 236));
-        draw_text_line(
-            hdc,
-            &format!("{} ítems  ·  Act.: {}", st.item_count, st.last_updated),
-            30,
-            82,
-            cw - 30,
-            106,
-        );
-
+        // Compact 1-row status strip with left state bar
         let status_col = match st.status_kind {
-            StatusKind::Ready => rgb(115, 225, 155),
-            StatusKind::Busy => rgb(245, 200, 90),
-            StatusKind::Error => rgb(240, 110, 110),
+            StatusKind::Ready => C_GREEN,
+            StatusKind::Busy => accent_bright,
+            StatusKind::Error => C_RED,
         };
-        let dot_brush = CreateSolidBrush(status_col);
-        let dot_pen = CreatePen(PS_SOLID, 1, status_col);
-        let ob = SelectObject(hdc, dot_brush);
-        let op = SelectObject(hdc, dot_pen);
-        let _ = RoundRect(hdc, 30, 118, 40, 128, 10, 10);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(dot_brush);
-        let _ = DeleteObject(dot_pen);
+        draw_round_box(hdc, 20, 76, cw - 20, 120, 8, C_SURFACE, C_BORDER_SUBTLE);
+        draw_round_box(hdc, 20, 76, 25, 120, 4, status_col, status_col);
 
         SelectObject(hdc, font_body);
-        SetTextColor(hdc, status_col);
-        draw_text_line(hdc, &st.status_text, 48, 111, cw - 30, 136);
+        SetTextColor(hdc, rgb(status_col));
+        draw_text_line(hdc, &st.status_text, 36, 78, cw - 235, 118);
 
-        // Action buttons
+        SelectObject(hdc, font_small);
+        SetTextColor(hdc, rgb(C_TEXT_MUTED));
+        let meta = if st.last_updated.is_empty() {
+            format!("{} ítems", st.item_count)
+        } else {
+            format!("{} ítems  |  {}", st.item_count, st.last_updated)
+        };
+        draw_text_right(hdc, &meta, cw - 230, 78, cw - 32, 118);
+
+        // Action bar: 1 bold primary CTA + 2 quiet utilities
         let active_tab = *ACTIVE_TAB.lock().unwrap();
         let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
         let hk = {
@@ -830,368 +832,331 @@ unsafe fn paint_gui(hwnd: HWND) {
                     update: "F10".to_string(),
                 })
         };
-        let btn_labels = [
-            format!("Escanear ({})", hk.scan),
+
+        let scan_label = if is_temple_mode {
+            format!("Escanear templo ({})", hk.scan)
+        } else {
+            format!("Escanear runas ({})", hk.scan)
+        };
+        let action_labels = [
+            scan_label,
             format!("Precios ({})", hk.refresh),
-            format!("Update ({})", hk.update),
-            "Rumores".to_string(),
-            "Templo".to_string(),
-            "Teclas".to_string(),
+            format!("Actualizar ({})", hk.update),
         ];
 
         SelectObject(hdc, font_bold);
-        for (idx, &(l, t, r, b)) in BTN_RECTS.iter().enumerate() {
-            let is_hover = hover == Some(idx);
-            let is_active = (idx == 3 && active_tab == ActiveTab::Rumours)
-                || (idx == 4 && active_tab == ActiveTab::TempleGuide)
-                || (idx == 5 && active_tab == ActiveTab::Hotkeys);
-            let btn_bg = CreateSolidBrush(if is_hover || is_active {
-                rgb(46, 40, 28)
+        for (idx, &(l, t, r, b)) in ACTION_RECTS.iter().enumerate() {
+            let is_hov = hover == Some(idx);
+            let (fill, border, txt) = if idx == 0 {
+                if is_hov {
+                    (accent_fill, accent_bright, accent_bright)
+                } else {
+                    (accent_fill, accent, accent_bright)
+                }
+            } else if is_hov {
+                ((36, 38, 44), C_GOLD_DIM, C_TEXT)
             } else {
-                rgb(28, 32, 42)
-            });
-            let btn_pen = CreatePen(
-                PS_SOLID,
-                1,
-                if is_hover || is_active {
-                    rgb(220, 180, 90)
-                } else {
-                    rgb(75, 82, 100)
-                },
-            );
-            let ob = SelectObject(hdc, btn_bg);
-            let op = SelectObject(hdc, btn_pen);
-            let _ = RoundRect(hdc, l, t, r, b, 8, 8);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            let _ = DeleteObject(btn_bg);
-            let _ = DeleteObject(btn_pen);
-
-            SetTextColor(
-                hdc,
-                if is_hover || is_active {
-                    rgb(255, 225, 140)
-                } else {
-                    rgb(230, 232, 240)
-                },
-            );
-            draw_text_line(hdc, &btn_labels[idx], l + 9, t, r - 6, b);
+                (C_SURFACE, C_BORDER_SUBTLE, C_TEXT_SOFT)
+            };
+            draw_round_box(hdc, l, t, r, b, 8, fill, border);
+            SetTextColor(hdc, rgb(txt));
+            draw_text_centered(hdc, &action_labels[idx], l + 6, t, r - 6, b);
         }
 
-        // Results / Activity / Rumours / Hotkeys panel
-        let panel_bg = CreateSolidBrush(rgb(20, 23, 30));
-        let panel_pen = CreatePen(PS_SOLID, 1, rgb(45, 50, 64));
-        let ob = SelectObject(hdc, panel_bg);
-        let op = SelectObject(hdc, panel_pen);
-        let _ = RoundRect(hdc, 18, 212, cw - 18, ch - 40, 10, 10);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(panel_bg);
-        let _ = DeleteObject(panel_pen);
+        // Underline navigation tab bar
+        draw_hline(hdc, 20, cw - 20, 222, C_BORDER_SUBTLE, 1);
+        let tab_items = [
+            (3usize, ActiveTab::Main, "Resumen"),
+            (4usize, ActiveTab::Rumours, "Rumores"),
+            (5usize, ActiveTab::TempleGuide, "Templo"),
+            (6usize, ActiveTab::Hotkeys, "Teclas"),
+        ];
+        for (idx, tab, label) in tab_items {
+            let (l, t, r, b) = TAB_RECTS[idx - 3];
+            let is_act = active_tab == tab;
+            let is_hov = hover == Some(idx);
+            SelectObject(hdc, if is_act { font_bold } else { font_body });
+            SetTextColor(
+                hdc,
+                rgb(if is_act {
+                    accent_bright
+                } else if is_hov {
+                    C_TEXT
+                } else {
+                    C_TEXT_MUTED
+                }),
+            );
+            draw_text_centered(hdc, label, l, t, r, b - 2);
+            if is_act {
+                draw_hline(hdc, l + 8, r - 8, 221, accent, 2);
+            }
+        }
 
-        let mut y = 222;
+        // Content well
+        let panel_top = 232;
+        let panel_bottom = ch - 38;
+        draw_round_box(hdc, 20, panel_top, cw - 20, panel_bottom, 9, C_SUNKEN, C_BORDER_SUBTLE);
+
+        let mut y = panel_top + 12;
         if active_tab == ActiveTab::Hotkeys {
             SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(235, 198, 115));
+            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
             draw_text_line(
                 hdc,
-                "Configurar teclas (Teclado, Ctrl/Alt/Shift solos o botón de mando)",
-                30,
+                "Atajos de teclado o mando (Ctrl, Alt y Shift valen solos)",
+                34,
                 y,
-                cw - 30,
+                cw - 34,
                 y + 22,
             );
 
             let rows = [
-                ("Escanear Runeshape", &hk.scan),
+                ("Escanear pantalla", &hk.scan),
                 ("Actualizar precios (poe.ninja)", &hk.refresh),
                 ("Buscar actualización (GitHub)", &hk.update),
             ];
 
             for (slot, (title, key_str)) in rows.iter().enumerate() {
                 let (bl, bt, br, bb) = HOTKEY_CHANGE_RECTS[slot];
-                let row_y = bt;
-
                 SelectObject(hdc, font_body);
-                SetTextColor(hdc, rgb(225, 228, 236));
-                draw_text_line(hdc, title, 30, row_y, 240, bb);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, title, 34, bt, 266, bb);
 
-                // Current key badge
-                let pill_bg = CreateSolidBrush(rgb(32, 36, 48));
-                let pill_pen = CreatePen(PS_SOLID, 1, rgb(95, 105, 128));
-                let ob = SelectObject(hdc, pill_bg);
-                let op = SelectObject(hdc, pill_pen);
-                let _ = RoundRect(hdc, 246, row_y + 2, 352, bb - 2, 6, 6);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                let _ = DeleteObject(pill_bg);
-                let _ = DeleteObject(pill_pen);
-
+                draw_round_box(hdc, 274, bt + 2, 392, bb - 2, 6, C_SURFACE, C_BORDER);
                 SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(245, 215, 135));
-                draw_text_line(hdc, key_str, 254, row_y + 2, 348, bb - 2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_centered(hdc, key_str, 278, bt + 2, 388, bb - 2);
 
-                // Change button
                 let is_cap = capturing_slot == Some(slot);
                 let is_hov = hover == Some(10 + slot);
-                let c_bg = CreateSolidBrush(if is_cap {
-                    rgb(64, 52, 22)
-                } else if is_hov {
-                    rgb(44, 48, 60)
-                } else {
-                    rgb(28, 32, 42)
-                });
-                let c_pen = CreatePen(
-                    PS_SOLID,
-                    1,
-                    if is_cap || is_hov {
-                        rgb(235, 192, 75)
-                    } else {
-                        rgb(75, 82, 100)
-                    },
-                );
-                let ob = SelectObject(hdc, c_bg);
-                let op = SelectObject(hdc, c_pen);
-                let _ = RoundRect(hdc, bl, bt, br, bb, 8, 8);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                let _ = DeleteObject(c_bg);
-                let _ = DeleteObject(c_pen);
-
-                SetTextColor(
+                draw_round_box(
                     hdc,
+                    bl,
+                    bt,
+                    br,
+                    bb,
+                    7,
                     if is_cap {
-                        rgb(255, 225, 120)
+                        C_GOLD_FILL
+                    } else if is_hov {
+                        (38, 40, 46)
                     } else {
-                        rgb(230, 232, 240)
+                        C_SURFACE
                     },
+                    if is_cap || is_hov { C_GOLD } else { C_BORDER_SUBTLE },
                 );
+                SetTextColor(hdc, rgb(if is_cap { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
                 let cap_label = if is_cap {
-                    "Pulsa tecla... (Esc)"
+                    "Pulsa una tecla… (Esc)"
                 } else {
                     "Cambiar tecla"
                 };
-                draw_text_line(hdc, cap_label, bl + 14, bt, br - 8, bb);
+                draw_text_centered(hdc, cap_label, bl + 4, bt, br - 4, bb);
             }
 
-            // Reset to defaults button
             let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
             let r_hov = hover == Some(20);
-            let r_bg = CreateSolidBrush(if r_hov { rgb(46, 40, 28) } else { rgb(28, 32, 42) });
-            let r_pen = CreatePen(
-                PS_SOLID,
-                1,
-                if r_hov { rgb(220, 180, 90) } else { rgb(75, 82, 100) },
-            );
-            let ob = SelectObject(hdc, r_bg);
-            let op = SelectObject(hdc, r_pen);
-            let _ = RoundRect(hdc, rl, rt, rr, rb, 8, 8);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            let _ = DeleteObject(r_bg);
-            let _ = DeleteObject(r_pen);
-
-            SelectObject(hdc, font_bold);
-            SetTextColor(
+            draw_round_box(
                 hdc,
-                if r_hov { rgb(255, 225, 140) } else { rgb(210, 215, 226) },
-            );
-            draw_text_line(
-                hdc,
-                "Restaurar por defecto (F7 / F9 / F10)",
-                rl + 12,
+                rl,
                 rt,
-                rr - 8,
+                rr,
                 rb,
+                7,
+                if r_hov { C_GOLD_FILL } else { C_SURFACE },
+                if r_hov { C_GOLD } else { C_BORDER_SUBTLE },
             );
+            SelectObject(hdc, font_bold);
+            SetTextColor(hdc, rgb(if r_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+            draw_text_centered(hdc, "Restaurar F7 / F9 / F10", rl + 6, rt, rr - 6, rb);
 
-            SelectObject(hdc, font_body);
-            SetTextColor(hdc, rgb(135, 142, 158));
+            SelectObject(hdc, font_small);
+            SetTextColor(hdc, rgb(C_TEXT_MUTED));
             draw_text_line(
                 hdc,
-                "Los cambios se guardan automáticamente en config.json.",
-                30,
-                460,
-                cw - 30,
-                484,
+                "Se guarda automáticamente en config.json.",
+                34,
+                474,
+                cw - 34,
+                496,
             );
         } else if active_tab == ActiveTab::TempleGuide {
             let list = crate::temple_guide::TEMPLE_GUIDE;
             let total = list.len();
-            let scroll = (*RUMOURS_SCROLL.lock().unwrap()).min(total.saturating_sub(RUMOURS_VISIBLE));
-            let end = (scroll + RUMOURS_VISIBLE).min(total);
+            let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(LIST_VISIBLE));
+            let end = (scroll + LIST_VISIBLE).min(total);
 
             SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(235, 198, 115));
-            draw_text_line(
+            SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
+            draw_text_line(hdc, "Guía del Templo Vaal", 34, y, 360, y + 20);
+            SelectObject(hdc, font_small);
+            SetTextColor(hdc, rgb(C_TEXT_MUTED));
+            draw_text_right(
                 hdc,
-                &format!(
-                    "Guía Templo Vaal (Alva / Atziri / Sinergias) [{}-{} de {} · rueda scroll]",
-                    scroll + 1,
-                    end,
-                    total
-                ),
-                30,
+                &format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total),
+                360,
                 y,
-                cw - 30,
+                cw - 44,
                 y + 20,
             );
-            y += 24;
+            y += 26;
 
             for item in &list[scroll..end] {
-                let (tag_bg_col, tag_txt_col) = match item.tag {
-                    "ATZIRI" => (rgb(62, 50, 22), rgb(255, 220, 105)),
-                    "REGLA" => (rgb(24, 42, 62), rgb(135, 200, 250)),
-                    _ => (rgb(24, 52, 36), rgb(125, 235, 165)),
+                let (tag_bg, tag_txt) = match item.tag {
+                    "ATZIRI" => (C_GOLD_FILL, C_GOLD_BRIGHT),
+                    "REGLA" => (C_CYAN_FILL, C_CYAN_BRIGHT),
+                    _ => ((22, 46, 34), C_GREEN),
                 };
-                let pill_bg = CreateSolidBrush(tag_bg_col);
-                let pill_pen = CreatePen(PS_SOLID, 1, tag_txt_col);
-                let ob = SelectObject(hdc, pill_bg);
-                let op = SelectObject(hdc, pill_pen);
-                let _ = RoundRect(hdc, 30, y + 2, 86, y + 22, 6, 6);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                let _ = DeleteObject(pill_bg);
-                let _ = DeleteObject(pill_pen);
+                draw_round_box(hdc, 34, y + 2, 92, y + 22, 5, tag_bg, tag_txt);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(tag_txt));
+                draw_text_centered(hdc, item.tag, 36, y + 1, 90, y + 22);
 
                 SelectObject(hdc, font_bold);
-                SetTextColor(hdc, tag_txt_col);
-                draw_text_line(hdc, item.tag, 35, y + 1, 84, y + 22);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, item.title, 102, y, cw - 46, y + 20);
 
-                SetTextColor(hdc, rgb(232, 234, 240));
-                draw_text_line(hdc, item.title, 94, y, cw - 30, y + 20);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, item.detail, 102, y + 20, cw - 46, y + 38);
 
-                SelectObject(hdc, font_body);
-                SetTextColor(hdc, rgb(150, 158, 175));
-                draw_text_line(hdc, item.detail, 94, y + 20, cw - 30, y + 38);
-
-                y += 43;
+                y += 44;
             }
+            draw_scrollbar(hdc, cw - 34, panel_top + 38, panel_bottom - 12, total, LIST_VISIBLE, scroll, C_CYAN);
         } else if active_tab == ActiveTab::Rumours {
             let list = crate::rumours::EXPEDITION_RUMOURS;
             let total = list.len();
-            let scroll = (*RUMOURS_SCROLL.lock().unwrap()).min(total.saturating_sub(RUMOURS_VISIBLE));
-            let end = (scroll + RUMOURS_VISIBLE).min(total);
+            let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(LIST_VISIBLE));
+            let end = (scroll + LIST_VISIBLE).min(total);
 
             SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(235, 198, 115));
-            draw_text_line(
+            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+            draw_text_line(hdc, "Rumores Expedition 1.0 (mejor a peor)", 34, y, 380, y + 20);
+            SelectObject(hdc, font_small);
+            SetTextColor(hdc, rgb(C_TEXT_MUTED));
+            draw_text_right(
                 hdc,
-                &format!(
-                    "Rumores Expedition 1.0 (Mejor -> Peor) [{}-{} de {} · rueda scroll]",
-                    scroll + 1,
-                    end,
-                    total
-                ),
-                30,
+                &format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total),
+                380,
                 y,
-                cw - 30,
+                cw - 44,
                 y + 20,
             );
-            y += 24;
+            y += 26;
 
             for item in &list[scroll..end] {
-                let (tier_bg_col, tier_txt_col) = match item.tier {
-                    "S+" | "S" => (rgb(62, 50, 22), rgb(255, 220, 105)),
-                    "A" => (rgb(24, 52, 36), rgb(125, 235, 165)),
-                    "B" => (rgb(24, 42, 62), rgb(135, 200, 250)),
-                    _ => (rgb(38, 40, 48), rgb(165, 170, 185)),
+                let (tier_bg, tier_txt) = match item.tier {
+                    "S+" | "S" => (C_GOLD_FILL, C_GOLD_BRIGHT),
+                    "A" => ((22, 46, 34), C_GREEN),
+                    "B" => (C_CYAN_FILL, C_CYAN_BRIGHT),
+                    _ => ((34, 35, 40), C_TEXT_MUTED),
                 };
-
-                let pill_bg = CreateSolidBrush(tier_bg_col);
-                let pill_pen = CreatePen(PS_SOLID, 1, tier_txt_col);
-                let ob = SelectObject(hdc, pill_bg);
-                let op = SelectObject(hdc, pill_pen);
-                let _ = RoundRect(hdc, 30, y + 2, 62, y + 22, 6, 6);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                let _ = DeleteObject(pill_bg);
-                let _ = DeleteObject(pill_pen);
-
+                draw_round_box(hdc, 34, y + 2, 68, y + 22, 5, tier_bg, tier_txt);
                 SelectObject(hdc, font_bold);
-                SetTextColor(hdc, tier_txt_col);
-                draw_text_line(hdc, item.tier, 36, y + 1, 60, y + 22);
+                SetTextColor(hdc, rgb(tier_txt));
+                draw_text_centered(hdc, item.tier, 36, y + 1, 66, y + 22);
 
-                SetTextColor(hdc, rgb(232, 234, 240));
+                SetTextColor(hdc, rgb(C_TEXT));
                 draw_text_line(
                     hdc,
                     &format!("\"{}\"  —  {}", item.rumour, item.zone),
-                    70,
+                    78,
                     y,
-                    cw - 30,
+                    cw - 46,
                     y + 20,
                 );
 
-                SelectObject(hdc, font_body);
-                SetTextColor(hdc, rgb(150, 158, 175));
-                draw_text_line(hdc, item.summary, 70, y + 20, cw - 30, y + 38);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, item.summary, 78, y + 20, cw - 46, y + 38);
 
-                y += 43;
+                y += 44;
             }
+            draw_scrollbar(hdc, cw - 34, panel_top + 38, panel_bottom - 12, total, LIST_VISIBLE, scroll, C_GOLD);
         } else {
             if !st.last_rows.is_empty() {
                 SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(235, 198, 115));
+                SetTextColor(hdc, rgb(accent_bright));
                 let last_hdr = if is_temple_mode {
-                    "Último escaneo (Templo):"
+                    "Último escaneo del Templo"
                 } else {
-                    "Último escaneo (Runas):"
+                    "Último escaneo de Runas"
                 };
-                draw_text_line(hdc, last_hdr, 30, y, cw - 30, y + 20);
-                y += 22;
+                draw_text_line(hdc, last_hdr, 34, y, cw - 34, y + 20);
+                y += 24;
 
                 SelectObject(hdc, font_body);
                 for line in st.last_rows.iter().take(6) {
                     let is_best = line.contains("[BEST]");
-                    SetTextColor(
-                        hdc,
-                        if is_best {
-                            rgb(255, 220, 110)
+                    let is_path = line.contains("Path #") || line.contains("[Camino]");
+                    let is_side = line.contains("ponla") || line.contains("[Sala lateral]");
+                    if is_best || is_path || is_side {
+                        let (tag, bg_c, tx_c) = if is_best {
+                            ("BEST", C_GOLD_FILL, C_GOLD_BRIGHT)
+                        } else if is_path {
+                            ("PATH", C_GOLD_FILL, C_GOLD_BRIGHT)
                         } else {
-                            rgb(210, 215, 226)
-                        },
-                    );
-                    draw_text_line(hdc, line, 30, y, cw - 30, y + 18);
-                    y += 19;
+                            ("SALA", C_CYAN_FILL, C_CYAN_BRIGHT)
+                        };
+                        draw_round_box(hdc, 34, y + 1, 78, y + 19, 4, bg_c, tx_c);
+                        SelectObject(hdc, font_small);
+                        SetTextColor(hdc, rgb(tx_c));
+                        draw_text_centered(hdc, tag, 34, y, 78, y + 19);
+                        SelectObject(hdc, font_body);
+                        let clean = line.replace("[BEST]", "").trim().to_string();
+                        SetTextColor(hdc, rgb(if is_best || is_path { C_GOLD_BRIGHT } else { C_TEXT }));
+                        draw_text_line(hdc, &clean, 86, y - 1, cw - 34, y + 20);
+                    } else {
+                        SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                        draw_text_line(hdc, line, 34, y - 1, cw - 34, y + 20);
+                    }
+                    y += 22;
                 }
-                y += 8;
+                y += 6;
+                draw_hline(hdc, 34, cw - 34, y, C_BORDER_SUBTLE, 1);
+                y += 10;
+            } else {
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                let empty_title = if is_temple_mode {
+                    "Pulsa Escanear templo con la Temple Console abierta."
+                } else {
+                    "Pulsa Escanear runas con Runeshape Combinations abierto."
+                };
+                draw_text_line(hdc, empty_title, 34, y, cw - 34, y + 22);
+                y += 30;
             }
 
-            if y < ch - 65 {
+            if y < panel_bottom - 48 {
                 SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(160, 168, 184));
-                draw_text_line(hdc, "Actividad reciente:", 30, y, cw - 30, y + 20);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Actividad reciente", 34, y, cw - 34, y + 20);
                 y += 22;
 
-                SelectObject(hdc, font_body);
-                SetTextColor(hdc, rgb(140, 148, 164));
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_FAINT));
                 for log in st.logs.iter().rev() {
-                    if y + 18 > ch - 46 {
+                    if y + 18 > panel_bottom - 10 {
                         break;
                     }
-                    draw_text_line(hdc, log, 30, y, cw - 30, y + 18);
+                    draw_text_line(hdc, log, 34, y, cw - 34, y + 18);
                     y += 18;
                 }
             }
         }
     }
 
-    // Footer
-    SelectObject(hdc, font_body);
-    SetTextColor(hdc, rgb(115, 122, 138));
-    draw_text_line(
-        hdc,
-        "PoE 2 en Ventana sin bordes · Ctrl+Shift+Q salir · AlbertoBeCi/RunePOE2",
-        18,
-        ch - 32,
-        cw - 18,
-        ch - 10,
-    );
+    // Quiet two-sided footer
+    SelectObject(hdc, font_small);
+    SetTextColor(hdc, rgb(C_TEXT_FAINT));
+    draw_text_line(hdc, "PoE 2 en Ventana sin bordes", 20, ch - 30, 260, ch - 8);
+    draw_text_right(hdc, "Ctrl+Shift+Q para salir  |  AlbertoBeCi/RunePOE2", 260, ch - 30, cw - 20, ch - 8);
 
     SelectObject(hdc, old_font);
-    let _ = DeleteObject(font_title);
+    let _ = DeleteObject(font_brand);
     let _ = DeleteObject(font_bold);
     let _ = DeleteObject(font_body);
+    let _ = DeleteObject(font_small);
 
     let _ = BitBlt(hdc_screen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
     SelectObject(hdc, old_bm);
