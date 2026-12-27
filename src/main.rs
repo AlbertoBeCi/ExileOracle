@@ -343,6 +343,7 @@ fn main() {
                         let new_db = PriceDb::from_cache(cache);
                         let league = new_db.cache.league.clone();
                         let count = new_db.cache.items.len();
+                        let stash_count = new_db.cache.stash_items.len();
                         let age = new_db.age_label();
                         let updated_short = new_db.updated_at_local_str(false);
                         let updated_full = new_db.updated_at_local_str(true);
@@ -365,8 +366,12 @@ fn main() {
                             gst.rates_text = rates_text;
                             gst.last_updated = updated_full.clone();
                             gst.status_kind = StatusKind::Ready;
-                            gst.status_text = format!("Precios actualizados ({count} ítems)");
-                            gst.push_log(format!("Precios actualizados ({updated_full})"));
+                            gst.status_text = format!(
+                                "Precios actualizados ({count} runas · {stash_count} alijo)"
+                            );
+                            gst.push_log(format!(
+                                "Precios: {count} runas / {stash_count} alijo ({updated_full})"
+                            ));
                         }
                         crate::gui::notify_gui_update();
                         notify_overlay_update();

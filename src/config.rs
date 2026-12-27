@@ -27,7 +27,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             league: "auto".to_string(),
-            refresh_interval_secs: 7200,
+            refresh_interval_secs: 3600,
             scan_interval_ms: 500,
             primary_currency: "exalted".to_string(),
             only_when_poe2_focused: true,
