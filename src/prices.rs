@@ -25,6 +25,16 @@ const EXCHANGE_CATEGORIES: &[&str] = &[
     "Abyss",
 ];
 
+const UNIQUE_STASH_CATEGORIES: &[&str] = &[
+    "UniqueArmours",
+    "UniqueWeapons",
+    "UniqueAccessories",
+    "UniqueJewels",
+    "UniqueFlasks",
+    "UniqueCharms",
+    "UniqueTablets",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CurrencyRates {
     pub exalted_per_divine: f64,
@@ -101,6 +111,27 @@ struct ExchangeItemMeta {
     name: String,
     #[serde(default)]
     category: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct StashUniqueOverviewResponse {
+    core: Option<ExchangeCore>,
+    #[serde(default)]
+    lines: Vec<StashUniqueLine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StashUniqueLine {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "baseType", default)]
+    base_type: String,
+    #[serde(rename = "primaryValue", default)]
+    primary_value: f64,
+    #[serde(rename = "listingCount", default)]
+    listing_count: u32,
+    #[serde(default)]
+    corrupted: bool,
 }
 
 pub struct PriceDb {
@@ -481,6 +512,100 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
                     dedup.insert(norm, item);
                 }
             }
+        }
+    }
+
+    // Also fetch PoE 2 Unique equipment/jewel/flask/charm/tablet prices for Stash valuation
+    let mut unique_scores: HashMap<String, (bool, u32)> = HashMap::new();
+    for &cat in UNIQUE_STASH_CATEGORIES {
+        let url = format!(
+            "https://poe.ninja/poe2/api/economy/stash/current/item/overview?league={encoded_league}&type={cat}"
+        );
+        let resp = match client.get(&url).send() {
+            Ok(r) if r.status().is_success() => r,
+            _ => continue,
+        };
+        let data: StashUniqueOverviewResponse = match resp.json() {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let (primary, rates) = match &data.core {
+            Some(c) => (c.primary.as_str(), &c.rates),
+            None => continue,
+        };
+        let ex_rate = rates.get("exalted").copied().unwrap_or(exalted_per_divine);
+        let ch_rate = rates.get("chaos").copied().unwrap_or(chaos_per_divine);
+        let div_rate = rates.get("divine").copied().unwrap_or(0.0);
+
+        for line in &data.lines {
+            let label = if !line.name.trim().is_empty() {
+                line.name.trim()
+            } else {
+                line.base_type.trim()
+            };
+            if label.is_empty() || line.primary_value <= 0.0 {
+                continue;
+            }
+            let (div_val, ex_val, ch_val) = match primary {
+                "divine" => {
+                    let d = line.primary_value;
+                    (d, d * ex_rate, d * ch_rate)
+                }
+                "chaos" => {
+                    let c = line.primary_value;
+                    let d = if div_rate > 0.0 {
+                        c * div_rate
+                    } else if ch_rate > 0.0 {
+                        c / ch_rate
+                    } else {
+                        0.0
+                    };
+                    let e = if ex_rate > 0.0 && div_rate > 0.0 {
+                        c * ex_rate
+                    } else {
+                        d * ex_rate
+                    };
+                    (d, e, c)
+                }
+                "exalted" => {
+                    let e = line.primary_value;
+                    let d = if div_rate > 0.0 {
+                        e * div_rate
+                    } else if ex_rate > 0.0 {
+                        e / ex_rate
+                    } else {
+                        0.0
+                    };
+                    let c = if ch_rate > 0.0 && div_rate > 0.0 {
+                        e * ch_rate
+                    } else {
+                        d * ch_rate
+                    };
+                    (d, e, c)
+                }
+                _ => (0.0, line.primary_value, 0.0),
+            };
+            let norm = normalize_name(label);
+            // Prefer non-corrupted listings, then highest listing count
+            let cand_rank = (!line.corrupted, line.listing_count);
+            if let Some(&prev_rank) = unique_scores.get(&norm) {
+                if cand_rank <= prev_rank {
+                    continue;
+                }
+            }
+            unique_scores.insert(norm.clone(), cand_rank);
+            stash_dedup.insert(
+                norm,
+                PriceItem {
+                    id: format!("unique-{cat}-{}", label.to_lowercase().replace(' ', "-")),
+                    name: label.to_string(),
+                    category: format!("Unique:{cat}"),
+                    divine_value: div_val,
+                    chaos_value: ch_val,
+                    exalted_value: ex_val,
+                    volume_primary_value: line.listing_count as f64,
+                },
+            );
         }
     }
 

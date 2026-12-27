@@ -565,7 +565,14 @@ fn main() {
                 if scan_mode == "stash" {
                     let needs_catalog = db_ref
                         .read()
-                        .map(|d| d.cache.stash_items.is_empty())
+                        .map(|d| {
+                            d.cache.stash_items.is_empty()
+                                || !d
+                                    .cache
+                                    .stash_items
+                                    .iter()
+                                    .any(|i| i.category.starts_with("Unique:"))
+                        })
                         .unwrap_or(true);
                     if needs_catalog {
                         set_status_and_log(

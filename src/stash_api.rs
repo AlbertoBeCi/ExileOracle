@@ -769,4 +769,43 @@ mod tests {
         let err = fetch_and_value_stash("SoloNombre", "runepoe", "Standard", &db).unwrap_err();
         assert!(err.contains('#'));
     }
+
+    #[test]
+    fn test_unique_item_priced_by_name() {
+        let db = PriceDb::from_cache(PriceCache {
+            league: "Conquerors of Wraeclast".into(),
+            updated_at_unix: 0,
+            updated_at_iso: "2026-01-01T00:00:00Z".into(),
+            rates: CurrencyRates {
+                exalted_per_divine: 360.0,
+                chaos_per_divine: 24.0,
+            },
+            items: vec![],
+            stash_items: vec![PriceItem {
+                id: "unique-boots".into(),
+                name: "Luminous Pace".into(),
+                category: "Unique:UniqueArmours".into(),
+                divine_value: 0.5,
+                chaos_value: 12.0,
+                exalted_value: 180.0,
+                volume_primary_value: 50.0,
+            }],
+        });
+        let raw = vec![RawStashEntry {
+            listing_id: "u1".into(),
+            display_name: "Luminous Pace".into(),
+            name: "Luminous Pace".into(),
+            type_line: "Straw Sandals".into(),
+            base_type: "Straw Sandals".into(),
+            rarity: "Unique".into(),
+            stack_size: 1,
+            stash_name: "runepoe".into(),
+            x: 1,
+            y: 0,
+        }];
+        let val = value_entries(&raw, "Test#1234", "runepoe", "Conquerors of Wraeclast", 1, false, &db);
+        assert_eq!(val.priced_count, 1);
+        assert_eq!(val.unpriced_count, 0);
+        assert_eq!(val.total_formatted(), "0.50 div / 180 ex / 12 cha");
+    }
 }
