@@ -12,7 +12,7 @@ use crate::item_price_check::{
 };
 use crate::prices::{format_div_ex_cha, CurrencyRates};
 use crate::theme::{active_font_family, apply_font_weight, palette, scale_font_height};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use windows::core::{w, PCWSTR};
@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_APP_SHOW_PC: u32 = WM_APP + 30;
 const WM_APP_REFRESH_PC: u32 = WM_APP + 31;
+const WM_APP_HIDE_PC: u32 = WM_APP + 33;
 
 const POPUP_W: i32 = 532;
 const POPUP_MAX_H: i32 = 820;
@@ -127,6 +128,7 @@ enum HitAction {
 }
 
 static PC_HWND: AtomicIsize = AtomicIsize::new(0);
+static PC_VISIBLE: AtomicBool = AtomicBool::new(false);
 static PREVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
 static PREVIEW_LISTING: Mutex<Option<MarketListing>> = Mutex::new(None);
 static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
@@ -271,6 +273,19 @@ unsafe fn hide_preview_window() {
     let raw = PREVIEW_HWND.load(Ordering::SeqCst);
     if raw != 0 {
         let _ = ShowWindow(HWND(raw as *mut _), SW_HIDE);
+    }
+}
+
+pub fn is_price_check_visible() -> bool {
+    PC_VISIBLE.load(Ordering::SeqCst)
+}
+
+pub fn hide_price_check_popup() {
+    let raw = PC_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_APP_HIDE_PC, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -1456,7 +1471,14 @@ unsafe extern "system" fn pc_wnd_proc(
         WM_APP_SHOW_PC => {
             hide_preview_window();
             reposition_popup_beside_inventory(hwnd);
+            PC_VISIBLE.store(true, Ordering::SeqCst);
             let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_APP_HIDE_PC => {
+            hide_preview_window();
+            PC_VISIBLE.store(false, Ordering::SeqCst);
+            let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
         }
         WM_APP_REFRESH_PC => {
@@ -1489,6 +1511,7 @@ unsafe extern "system" fn pc_wnd_proc(
                     let _ = InvalidateRect(hwnd, None, false);
                 } else {
                     hide_preview_window();
+                    PC_VISIBLE.store(false, Ordering::SeqCst);
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
             }
@@ -1591,6 +1614,7 @@ unsafe extern "system" fn pc_wnd_proc(
             match action {
                 HitAction::Close => {
                     hide_preview_window();
+                    PC_VISIBLE.store(false, Ordering::SeqCst);
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
                 }

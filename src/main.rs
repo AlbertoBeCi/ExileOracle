@@ -514,6 +514,9 @@ fn main() {
                         }
                     }
                 } else if !gui::is_editing_text() {
+                    if price_check_ui::is_price_check_visible() && (newly_pad & 0x2000) != 0 {
+                        price_check_ui::hide_price_check_popup();
+                    }
                     let hk = hotkeys_ref.lock().unwrap().clone();
                     let check_binding = |spec: &str, flag: &Arc<AtomicBool>| {
                         if let Some(mask) = config::parse_gamepad_button(spec) {
