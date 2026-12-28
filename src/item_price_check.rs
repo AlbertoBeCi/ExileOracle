@@ -1191,6 +1191,32 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn is_local_equipment_class(item_class: &str) -> bool {
+    let low = item_class.trim().to_ascii_lowercase();
+    low.contains("body armour")
+        || low.contains("helmet")
+        || low.contains("glove")
+        || low.contains("boot")
+        || low.contains("shield")
+        || low.contains("buckler")
+        || low.contains("focus")
+        || low.contains("foci")
+        || low.contains("bow")
+        || low.contains("quarterstaff")
+        || low.contains("quarterstaves")
+        || low.contains("staff")
+        || low.contains("staves")
+        || low.contains("wand")
+        || low.contains("sceptre")
+        || low.contains("mace")
+        || low.contains("spear")
+        || low.contains("sword")
+        || low.contains("axe")
+        || low.contains("dagger")
+        || low.contains("claw")
+        || low.contains("flail")
+}
+
 impl Trade2StatsDb {
     pub fn load_or_fetch() -> Self {
         let path = stats_cache_path();
@@ -1259,7 +1285,20 @@ impl Trade2StatsDb {
         })
     }
 
-    pub fn resolve_mod(&self, kind: ModKind, template: &str) -> Option<String> {
+    pub fn resolve_mod(&self, kind: ModKind, template: &str, is_local_slot: bool) -> Option<String> {
+        let local_tpl = format!("{template} (local)");
+        if is_local_slot {
+            let primary_local = format!("{}|{local_tpl}", kind.group_key());
+            if let Some(id) = self.by_group_template.get(&primary_local) {
+                return Some(id.clone());
+            }
+            for grp in ["explicit", "fractured", "desecrated", "crafted", "implicit", "rune"] {
+                let k = format!("{grp}|{local_tpl}");
+                if let Some(id) = self.by_group_template.get(&k) {
+                    return Some(id.clone());
+                }
+            }
+        }
         let primary = format!("{}|{}", kind.group_key(), template);
         if let Some(id) = self.by_group_template.get(&primary) {
             return Some(id.clone());
@@ -1283,11 +1322,12 @@ impl Trade2StatsDb {
     }
 
     pub fn bind_item_mods(&self, item: &mut ParsedItem) {
+        let is_local = is_local_equipment_class(&item.item_class);
         for m in &mut item.mods {
             if m.stat_id.is_some() {
                 continue; // Pseudo stats already have their official GGG ID
             }
-            m.stat_id = self.resolve_mod(m.kind, &m.template);
+            m.stat_id = self.resolve_mod(m.kind, &m.template, is_local);
             if m.stat_id.is_none() {
                 m.enabled = false;
             }
@@ -2382,5 +2422,33 @@ Corrupted";
         let s_cult = serde_json::to_string(&p_cult).unwrap();
         assert!(s_cult.contains(r#""mutated":{"option":"true"}"#));
         assert!(s_cult.contains(r#""corrupted":{"option":"true"}"#));
+    }
+
+    #[test]
+    fn test_local_vs_global_armour_stat_resolution() {
+        let mut map = HashMap::new();
+        map.insert(
+            "explicit|#% increased armour (local)".to_string(),
+            "explicit.stat_1062208444".to_string(),
+        );
+        map.insert(
+            "explicit|#% increased armour".to_string(),
+            "explicit.stat_2866361420".to_string(),
+        );
+        let sdb = Trade2StatsDb {
+            by_group_template: map,
+        };
+        assert_eq!(
+            sdb.resolve_mod(ModKind::Explicit, "#% increased armour", true).as_deref(),
+            Some("explicit.stat_1062208444")
+        );
+        assert_eq!(
+            sdb.resolve_mod(ModKind::Explicit, "#% increased armour", false).as_deref(),
+            Some("explicit.stat_2866361420")
+        );
+        assert!(is_local_equipment_class("Gloves"));
+        assert!(is_local_equipment_class("Body Armours"));
+        assert!(!is_local_equipment_class("Rings"));
+        assert!(!is_local_equipment_class("Amulets"));
     }
 }
