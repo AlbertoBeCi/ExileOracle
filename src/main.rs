@@ -573,7 +573,7 @@ fn main() {
 
                 let scan_all_public = force_scan_all.swap(false, Ordering::Relaxed);
                 force_scan.store(false, Ordering::Relaxed);
-                let (mut scan_mode, account_name, _stash_tab_name, league_now) = {
+                let (mut scan_mode, account_name, excluded_tabs, league_now) = {
                     let c = cfg_ref.lock().unwrap();
                     let lg = db_ref
                         .read()
@@ -582,7 +582,7 @@ fn main() {
                     (
                         c.scan_mode.clone(),
                         c.account_name.clone(),
-                        c.stash_tab_name.clone(),
+                        c.excluded_stash_tabs.clone(),
                         lg,
                     )
                 };
@@ -711,6 +711,7 @@ fn main() {
                         stash_api::fetch_and_value_all_public_stashes(
                             &account_name,
                             &league_now,
+                            &excluded_tabs,
                             &db_guard,
                             |msg| {
                                 set_status_and_log(&gui_prog, StatusKind::Busy, msg, None);

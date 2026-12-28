@@ -313,7 +313,42 @@ fn lookup_price<'a>(db: &'a PriceDb, entry: &RawStashEntry) -> Option<&'a crate:
     None
 }
 
+fn fold_accents_lower(s: &str) -> String {
+    s.trim()
+        .chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+pub fn parse_excluded_tabs(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(fold_accents_lower)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+pub fn is_tab_excluded(stash_name: &str, excluded_csv: &str) -> bool {
+    let tab = fold_accents_lower(stash_name);
+    if tab.is_empty() {
+        return false;
+    }
+    parse_excluded_tabs(excluded_csv)
+        .into_iter()
+        .any(|ex| ex == tab)
+}
+
 /// Values a list of raw Trade 2 entries filtered by `tab_filter` (empty = all tabs).
+#[cfg(test)]
 pub fn value_entries(
     entries: &[RawStashEntry],
     account_name: &str,
@@ -323,7 +358,32 @@ pub fn value_entries(
     truncated: bool,
     db: &PriceDb,
 ) -> StashValuation {
+    value_entries_with_exclusions(
+        entries,
+        account_name,
+        tab_filter,
+        "",
+        league,
+        total_account_unpriced,
+        truncated,
+        db,
+    )
+}
+
+/// Values raw Trade 2 entries filtered by `tab_filter` (empty = all tabs) while skipping
+/// any stash tab whose name appears in the comma-separated `excluded_tabs_csv` list.
+pub fn value_entries_with_exclusions(
+    entries: &[RawStashEntry],
+    account_name: &str,
+    tab_filter: &str,
+    excluded_tabs_csv: &str,
+    league: &str,
+    total_account_unpriced: usize,
+    truncated: bool,
+    db: &PriceDb,
+) -> StashValuation {
     let filter_norm = tab_filter.trim().to_lowercase();
+    let excluded = parse_excluded_tabs(excluded_tabs_csv);
     let mut seen_ids = HashSet::new();
     let mut items = Vec::new();
     let mut total_div = 0.0_f64;
@@ -336,6 +396,12 @@ pub fn value_entries(
     for e in entries {
         if !seen_ids.insert(e.listing_id.as_str()) {
             continue;
+        }
+        if !excluded.is_empty() {
+            let tab_norm = fold_accents_lower(&e.stash_name);
+            if excluded.iter().any(|ex| ex == &tab_norm) {
+                continue;
+            }
         }
         if !filter_norm.is_empty() && e.stash_name.trim().to_lowercase() != filter_norm {
             continue;
@@ -637,6 +703,7 @@ pub fn fetch_and_value_stash(
 pub fn fetch_and_value_all_public_stashes<F>(
     account_name: &str,
     league: &str,
+    excluded_tabs_csv: &str,
     db: &PriceDb,
     mut on_progress: F,
 ) -> Result<StashValuation, String>
@@ -658,7 +725,16 @@ where
     let (first, first_wait) = post_search_filtered(&client, league, acct, "desc", None, None)?;
     let total_all = first.total;
     if first.result.is_empty() {
-        return Ok(value_entries(&[], acct, "", league, 0, false, db));
+        return Ok(value_entries_with_exclusions(
+            &[],
+            acct,
+            "",
+            excluded_tabs_csv,
+            league,
+            0,
+            false,
+            db,
+        ));
     }
 
     let mut entries = Vec::new();
@@ -820,10 +896,11 @@ where
         }
     }
 
-    Ok(value_entries(
+    Ok(value_entries_with_exclusions(
         &entries,
         acct,
         "",
+        excluded_tabs_csv,
         league,
         total_all,
         truncated,
@@ -1073,5 +1150,79 @@ mod tests {
         assert_eq!(val.priced_count, 1);
         assert_eq!(val.unpriced_count, 0);
         assert_eq!(val.total_formatted(), "0.50 div / 180 ex / 12 cha");
+    }
+
+    #[test]
+    fn test_excluded_tabs_skips_uniques_and_custom_names() {
+        let db = sample_db();
+        let raw = vec![
+            RawStashEntry {
+                listing_id: "u1".into(),
+                display_name: "Divine Orb".into(),
+                name: "Divine Orb".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 1,
+                stash_name: "Únicos".into(),
+                x: 0,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "u2".into(),
+                display_name: "Divine Orb".into(),
+                name: "Divine Orb".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 2,
+                stash_name: "Uniques".into(),
+                x: 1,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "c4".into(),
+                display_name: "Divine Orb".into(),
+                name: "Divine Orb".into(),
+                type_line: "Divine Orb".into(),
+                base_type: "Divine Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 1,
+                stash_name: "4".into(),
+                x: 2,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "ok".into(),
+                display_name: "Exalted Orb".into(),
+                name: "Exalted Orb".into(),
+                type_line: "Exalted Orb".into(),
+                base_type: "Exalted Orb".into(),
+                rarity: "Currency".into(),
+                stack_size: 5,
+                stash_name: "Venta".into(),
+                x: 3,
+                y: 0,
+            },
+        ];
+
+        assert!(is_tab_excluded("Únicos", "uniques, únicos, unique"));
+        assert!(is_tab_excluded("unicos", "uniques, únicos, unique"));
+        assert!(is_tab_excluded("UNIQUES", "uniques, únicos, unique"));
+        assert!(!is_tab_excluded("Venta", "uniques, únicos, unique"));
+
+        let val = value_entries_with_exclusions(
+            &raw,
+            "Test#1234",
+            "",
+            "uniques, únicos, unique, 4",
+            "Standard",
+            4,
+            false,
+            &db,
+        );
+        assert_eq!(val.items.len(), 1);
+        assert_eq!(val.items[0].stash_name, "Venta");
+        assert!((val.total_ex - 5.0).abs() < 1e-6);
     }
 }

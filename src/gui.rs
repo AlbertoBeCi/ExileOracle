@@ -138,7 +138,7 @@ static TAB_FILTER: Mutex<String> = Mutex::new(String::new());
 static TAB_CHIPS: Mutex<Vec<(String, (i32, i32, i32, i32))>> = Mutex::new(Vec::new());
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
-// 0 = account_name, 1 = stash_tab_name, 2 = stash search box
+// 0 = account_name, 1 = excluded_stash_tabs, 2 = stash search box
 static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
 
 pub fn reset_main_scroll() {
@@ -544,7 +544,7 @@ fn mutate_active_field<F: FnOnce(&mut String)>(f: F) {
             let target = if field == 0 {
                 &mut cfg.account_name
             } else {
-                &mut cfg.stash_tab_name
+                &mut cfg.excluded_stash_tabs
             };
             f(target);
             let _ = cfg.save();
@@ -1813,7 +1813,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let (account_val, tab_val) = GUI_SHARED
                     .lock()
                     .ok()
-                    .and_then(|g| g.as_ref().and_then(|s| s.config.lock().ok().map(|c| (c.account_name.clone(), c.stash_tab_name.clone()))))
+                    .and_then(|g| g.as_ref().and_then(|s| s.config.lock().ok().map(|c| (c.account_name.clone(), c.excluded_stash_tabs.clone()))))
                     .unwrap_or_default();
                 let editing_field = *EDITING_FIELD.lock().unwrap();
                 let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
@@ -1869,11 +1869,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, SIDEBAR_W + 24, 310, 1008, 480, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, "Cuenta y pestaña pública (Trade 2)", SIDEBAR_W + 44, 322, 980, 342);
+                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 322, 980, 342);
 
                 for (f_idx, label, rect, val, placeholder) in [
                     (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
-                    (1usize, "Pestaña pública", FIELD_TAB_RECT, &tab_val, "Vacío = todas públicas"),
+                    (1usize, "Excluir en Valorar todo", FIELD_TAB_RECT, &tab_val, "Ej: uniques, únicos, 4"),
                 ] {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT));
@@ -1902,7 +1902,7 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Clic para editar (admite Ctrl+V y Enter). Se guarda automáticamente en config.json.", SIDEBAR_W + 44, 444, 980, 466);
+                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 444, 980, 466);
             }
         }
     }

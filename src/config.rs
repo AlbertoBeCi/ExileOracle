@@ -21,6 +21,7 @@ pub struct Config {
     pub scan_mode: String,
     pub account_name: String,
     pub stash_tab_name: String,
+    pub excluded_stash_tabs: String,
 }
 
 impl Default for Config {
@@ -42,6 +43,7 @@ impl Default for Config {
             scan_mode: "expedition".to_string(),
             account_name: String::new(),
             stash_tab_name: "runepoe".to_string(),
+            excluded_stash_tabs: "uniques, únicos, unique".to_string(),
         }
     }
 }
