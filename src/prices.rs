@@ -11,28 +11,32 @@ const USER_AGENT: &str = "RunePolle/0.1";
 
 const EXCHANGE_CATEGORIES: &[&str] = &[
     "Currency",
-    "Runes",
-    "Verisium",
-    "Expedition",
-    "UncutGems",
-    "Ritual",
-    "Delirium",
-    "Breach",
     "Fragments",
+    "Abyss",
+    "UncutGems",
+    "LineageSupportGems",
     "Essences",
     "SoulCores",
     "Idols",
-    "Abyss",
+    "Runes",
+    "Ritual",
+    "Expedition",
+    "Delirium",
+    "Breach",
+    "Verisium",
+    "Forgemarks",
 ];
 
 const UNIQUE_STASH_CATEGORIES: &[&str] = &[
-    "UniqueArmours",
     "UniqueWeapons",
+    "UniqueArmours",
     "UniqueAccessories",
-    "UniqueJewels",
     "UniqueFlasks",
     "UniqueCharms",
+    "UniqueJewels",
+    "UniqueSanctumRelics",
     "UniqueTablets",
+    "PrecursorTablets",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +130,8 @@ struct StashUniqueLine {
     name: String,
     #[serde(rename = "baseType", default)]
     base_type: String,
+    #[serde(default)]
+    variant: String,
     #[serde(rename = "primaryValue", default)]
     primary_value: f64,
     #[serde(rename = "listingCount", default)]
@@ -515,8 +521,8 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
         }
     }
 
-    // Also fetch PoE 2 Unique equipment/jewel/flask/charm/tablet prices for Stash valuation
-    let mut unique_scores: HashMap<String, (bool, u32)> = HashMap::new();
+    // Also fetch all PoE 2 stash overview categories (uniques, relics, precursor tablets)
+    let mut unique_scores: HashMap<String, (bool, bool, u32)> = HashMap::new();
     for &cat in UNIQUE_STASH_CATEGORIES {
         let url = format!(
             "https://poe.ninja/poe2/api/economy/stash/current/item/overview?league={encoded_league}&type={cat}"
@@ -586,20 +592,27 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
                 _ => (0.0, line.primary_value, 0.0),
             };
             let norm = normalize_name(label);
-            // Prefer non-corrupted listings, then highest listing count
-            let cand_rank = (!line.corrupted, line.listing_count);
+            // Prefer non-corrupted, Normal/default variant, then highest listing count
+            let is_base_variant = line.variant.is_empty()
+                || line.variant.eq_ignore_ascii_case("normal");
+            let cand_rank = (!line.corrupted, is_base_variant, line.listing_count);
             if let Some(&prev_rank) = unique_scores.get(&norm) {
                 if cand_rank <= prev_rank {
                     continue;
                 }
             }
             unique_scores.insert(norm.clone(), cand_rank);
+            let category = if cat == "PrecursorTablets" {
+                "Tablet:Precursor".to_string()
+            } else {
+                format!("Unique:{cat}")
+            };
             stash_dedup.insert(
                 norm,
                 PriceItem {
-                    id: format!("unique-{cat}-{}", label.to_lowercase().replace(' ', "-")),
+                    id: format!("stash-{cat}-{}", label.to_lowercase().replace(' ', "-")),
                     name: label.to_string(),
-                    category: format!("Unique:{cat}"),
+                    category,
                     divine_value: div_val,
                     chaos_value: ch_val,
                     exalted_value: ex_val,

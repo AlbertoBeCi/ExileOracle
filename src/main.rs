@@ -577,6 +577,11 @@ fn main() {
                                     .stash_items
                                     .iter()
                                     .any(|i| i.category.starts_with("Unique:"))
+                                || !d
+                                    .cache
+                                    .stash_items
+                                    .iter()
+                                    .any(|i| i.category == "LineageSupportGems")
                         })
                         .unwrap_or(true);
                     if needs_catalog {
