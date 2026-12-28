@@ -772,18 +772,32 @@ fn main() {
                                 stash_history::compute_category_breakdown(&val, &db_guard)
                             };
                             let val_for_gui = val.clone();
-                            pinned_until_click = true;
-                            pinned_is_temple = false;
-                            pinned_at = Instant::now();
-                            prev_input_down = capture::is_dismiss_input_down();
+                            if scan_all_public {
+                                // Show Trade 2 public scan results directly inside the GUI window
+                                // instead of popping up the floating in-game overlay on top of it.
+                                pinned_until_click = false;
+                                pinned_is_temple = false;
+                                if let Ok(mut st) = state_ref.lock() {
+                                    st.panel = None;
+                                    st.temple = None;
+                                    st.stash = None;
+                                    st.pinned = false;
+                                }
+                                notify_overlay_update();
+                            } else {
+                                pinned_until_click = true;
+                                pinned_is_temple = false;
+                                pinned_at = Instant::now();
+                                prev_input_down = capture::is_dismiss_input_down();
 
-                            if let Ok(mut st) = state_ref.lock() {
-                                st.panel = None;
-                                st.temple = None;
-                                st.stash = Some(val);
-                                st.pinned = true;
+                                if let Ok(mut st) = state_ref.lock() {
+                                    st.panel = None;
+                                    st.temple = None;
+                                    st.stash = Some(val);
+                                    st.pinned = true;
+                                }
+                                notify_overlay_update();
                             }
-                            notify_overlay_update();
 
                             if let Ok(mut gst) = gui_ref.lock() {
                                 let (source_key, source_label) = if scan_all_public {
@@ -813,12 +827,21 @@ fn main() {
                                 gst.stash_breakdown = breakdown;
                                 gst.last_rows = summary_rows;
                                 gst.status_kind = StatusKind::Ready;
-                                gst.status_text = format!(
-                                    "Alijo: {tot_fmt}  |  Hoy: {day_div:.2} div"
-                                );
-                                gst.push_log(format!(
-                                    "Alijo \"{tab_disp}\": {tot_fmt} (hoy {day_div:.2}d)"
-                                ));
+                                if scan_all_public {
+                                    gst.status_text = format!(
+                                        "Públicas (Trade 2): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                    );
+                                    gst.push_log(format!(
+                                        "Trade 2 públicas ({tab_disp}): {tot_fmt} (hoy {day_div:.2}d)"
+                                    ));
+                                } else {
+                                    gst.status_text = format!(
+                                        "Alijo local ({tab_disp}): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                    );
+                                    gst.push_log(format!(
+                                        "Alijo local \"{tab_disp}\": {tot_fmt} (hoy {day_div:.2}d)"
+                                    ));
+                                }
                             }
                             if scan_all_public {
                                 crate::gui::reset_tab_filter();
