@@ -802,7 +802,7 @@ where
         let total_fresh = fresh.len();
         for (ci, chunk) in fresh.chunks(FETCH_CHUNK_SIZE).enumerate() {
             prog(format!(
-                "Leyendo {label}: {}/{} ({} ítems total)…",
+                "Leyendo públicas · {label}: {}/{} ({} ítems)…",
                 ((ci + 1) * FETCH_CHUNK_SIZE).min(total_fresh),
                 total_fresh,
                 acc.len()
@@ -887,7 +887,7 @@ where
                     break;
                 }
                 on_progress(format!(
-                    "Explorando {cat_label} ({} / {total_all})…",
+                    "Públicas · tipo {cat_label} ({} / {total_all})…",
                     seen_ids.len()
                 ));
                 let mut search_attempt = 0u8;
