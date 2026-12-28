@@ -767,8 +767,17 @@ fn is_high_value_template(t: &str) -> bool {
 }
 
 fn clean_superior(s: &str) -> String {
-    let t = s.trim();
-    t.strip_prefix("Superior ").unwrap_or(t).to_string()
+    let mut t = s.trim();
+    loop {
+        if let Some(rest) = t.strip_prefix("Superior ") {
+            t = rest.trim_start();
+        } else if let Some(rest) = t.strip_prefix("Exceptional ") {
+            t = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    t.to_string()
 }
 
 fn count_rune_sockets(rest: &str) -> u32 {
@@ -2812,5 +2821,31 @@ Has 2 Charm Slots";
         let s = serde_json::to_string(&payload).unwrap();
         assert!(s.contains(r#""rarity":{"option":"normal"}"#));
         assert!(s.contains(r#""id":"implicit.stat_1416292992""#));
+    }
+
+    #[test]
+    fn test_exceptional_and_superior_prefix_stripped_from_base_type() {
+        let clip = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Divine Crown
+--------
+Armour: 197
+Energy Shield: 55
+--------
+Requires: Level 75, 59 Str, 59 Int
+--------
+Sockets: S S 
+--------
+Item Level: 82";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed exceptional helmet");
+        assert_eq!(item.base_type, "Divine Crown");
+        assert_eq!(item.rune_sockets, Some(2));
+        item.filter_base = true;
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#""type":"Divine Crown""#));
+        assert!(!s.contains("Exceptional Divine Crown"));
     }
 }
