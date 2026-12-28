@@ -127,6 +127,61 @@ impl CorruptedFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RarityFilter {
+    Any,
+    Normal,
+    Magic,
+    Rare,
+    NonUnique,
+    Unique,
+}
+
+impl RarityFilter {
+    pub fn from_item_rarity(r: ItemRarity) -> Self {
+        match r {
+            ItemRarity::Normal => Self::Normal,
+            ItemRarity::Magic => Self::Magic,
+            ItemRarity::Rare => Self::Rare,
+            ItemRarity::Unique => Self::Unique,
+            _ => Self::Any,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Magic,
+            Self::Magic => Self::Rare,
+            Self::Rare => Self::NonUnique,
+            Self::NonUnique => Self::Any,
+            Self::Any => Self::Normal,
+            Self::Unique => Self::Any,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Rareza: Cualq.",
+            Self::Normal => "Rareza: Normal",
+            Self::Magic => "Rareza: Mágico",
+            Self::Rare => "Rareza: Raro",
+            Self::NonUnique => "Rareza: No único",
+            Self::Unique => "Rareza: Único",
+        }
+    }
+
+    pub fn api_option(self) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::Normal => Some("normal"),
+            Self::Magic => Some("magic"),
+            Self::Rare => Some("rare"),
+            Self::NonUnique => Some("nonunique"),
+            Self::Unique => Some("unique"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchPreset {
     QuickPrice,
     ExactMatch,
@@ -353,6 +408,7 @@ pub struct ParsedItem {
     pub filter_evasion: bool,
     pub filter_es: bool,
     pub filter_corrupted: CorruptedFilter,
+    pub filter_rarity: RarityFilter,
     pub filter_mutated: bool,
     pub open_prefixes: Option<u32>,
     pub open_suffixes: Option<u32>,
@@ -707,6 +763,7 @@ fn is_high_value_template(t: &str) -> bool {
         || t.contains("armour also applies")
         || t.contains("increased physical damage")
         || t.contains("adds # to #")
+        || t.contains("charm slot")
 }
 
 fn clean_superior(s: &str) -> String {
@@ -1092,8 +1149,10 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 && (matches!(kind, ModKind::Enchant | ModKind::Skill)
                     || line_is_mutated
                     || is_vaal_mod);
-            let is_primary =
-                is_unique_special || (rarity == ItemRarity::Rare && is_high_value_template(&template) && kind != ModKind::Rune);
+            let is_primary = is_unique_special
+                || (matches!(rarity, ItemRarity::Normal | ItemRarity::Rare)
+                    && is_high_value_template(&template)
+                    && kind != ModKind::Rune);
             mods.push(ParsedMod {
                 raw_text: line.to_string(),
                 clean_text,
@@ -1141,7 +1200,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
 
     let mut extra_enabled = 0usize;
     for m in &mut mods {
-        if rarity == ItemRarity::Rare && m.is_primary {
+        if matches!(rarity, ItemRarity::Normal | ItemRarity::Rare) && m.is_primary {
             let covered_by_pseudo = (has_pseudo_life && m.template == "# to maximum life")
                 || (has_pseudo_ele
                     && (m.template.contains("fire resistance")
@@ -1250,6 +1309,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         } else {
             CorruptedFilter::Any
         },
+        filter_rarity: RarityFilter::from_item_rarity(rarity),
         filter_mutated: mutated,
         open_prefixes,
         open_suffixes,
@@ -1444,6 +1504,19 @@ impl Trade2StatsDb {
                 return Some(id.clone());
             }
         }
+        // Fallback for singular/plural mismatches in GGG stats (e.g. "has # charm slots" -> "has # charm slot")
+        if let Some(singular) = template.strip_suffix('s') {
+            let primary_s = format!("{}|{singular}", kind.group_key());
+            if let Some(id) = self.by_group_template.get(&primary_s) {
+                return Some(id.clone());
+            }
+            for grp in ["explicit", "implicit", "fractured", "enchant", "rune", "desecrated", "crafted", "skill"] {
+                let k = format!("{grp}|{singular}");
+                if let Some(id) = self.by_group_template.get(&k) {
+                    return Some(id.clone());
+                }
+            }
+        }
         None
     }
 
@@ -1550,9 +1623,16 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         if let Some(ropt) = item.rarity.api_option() {
             type_inner.insert("rarity".into(), json!({ "option": ropt }));
         }
-    } else if item.rarity != ItemRarity::Unique && !item.filter_base {
-        if let Some(cat) = item_class_to_trade_category(&item.item_class) {
-            type_inner.insert("category".into(), json!({ "option": cat }));
+    } else {
+        if item.rarity != ItemRarity::Unique && !item.filter_base {
+            if let Some(cat) = item_class_to_trade_category(&item.item_class) {
+                type_inner.insert("category".into(), json!({ "option": cat }));
+            }
+        }
+        if item.rarity != ItemRarity::Unique {
+            if let Some(ropt) = item.filter_rarity.api_option() {
+                type_inner.insert("rarity".into(), json!({ "option": ropt }));
+            }
         }
     }
     if item.filter_ilvl {
@@ -2685,5 +2765,52 @@ Item Level: 81
         let s = serde_json::to_string(&payload).unwrap();
         assert!(s.contains(r#""id":"pseudo.pseudo_number_of_empty_prefix_mods","value":{"min":2}"#));
         assert!(s.contains(r#""id":"pseudo.pseudo_number_of_empty_suffix_mods","value":{"min":1}"#));
+    }
+
+    #[test]
+    fn test_normal_belt_rarity_filter_and_charm_slots_resolution() {
+        let clip = "\
+Item Class: Belts
+Rarity: Normal
+Heavy Belt
+--------
+Requires: Level 50
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
+22(20-30)% increased Stun Threshold
+{ Implicit Modifier }
+Has 2 Charm Slots";
+
+        let mut map = HashMap::new();
+        map.insert(
+            "implicit|has # charm slot".to_string(),
+            "implicit.stat_1416292992".to_string(),
+        );
+        map.insert(
+            "implicit|#% increased stun threshold".to_string(),
+            "implicit.stat_3879011313".to_string(),
+        );
+        let sdb = Trade2StatsDb {
+            by_group_template: map,
+        };
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed normal belt");
+        assert_eq!(item.filter_rarity, RarityFilter::Normal);
+        sdb.bind_item_mods(&mut item);
+
+        let charm_mod = item
+            .mods
+            .iter()
+            .find(|m| m.template.contains("charm slot"))
+            .expect("charm slot mod");
+        assert_eq!(charm_mod.stat_id.as_deref(), Some("implicit.stat_1416292992"));
+        assert!(charm_mod.enabled);
+
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#""rarity":{"option":"normal"}"#));
+        assert!(s.contains(r#""id":"implicit.stat_1416292992""#));
     }
 }

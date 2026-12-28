@@ -118,6 +118,7 @@ enum HitAction {
     ToggleEs,
     ToggleDps,
     CycleCorrupted,
+    CycleRarity,
     ToggleMutated,
     CycleEmptyPrefixes,
     CycleEmptySuffixes,
@@ -933,6 +934,17 @@ unsafe fn paint_popup(hwnd: HWND) {
         item.filter_corrupted != crate::item_price_check::CorruptedFilter::Any,
         HitAction::CycleCorrupted,
     ));
+    if matches!(
+        item.rarity,
+        ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare
+    ) && !item.unidentified
+    {
+        prop_pills.push((
+            item.filter_rarity.label().into(),
+            item.filter_rarity != crate::item_price_check::RarityFilter::Any,
+            HitAction::CycleRarity,
+        ));
+    }
     if item.rarity == ItemRarity::Unique {
         prop_pills.push((
             "Vaal Cultivated".into(),
@@ -2066,6 +2078,11 @@ unsafe fn execute_hit_action(hwnd: HWND, action: HitAction, from_gamepad: bool) 
                                 HitAction::CycleCorrupted => {
                                     if let Some(ref mut it) = st.item {
                                         it.filter_corrupted = it.filter_corrupted.next();
+                                    }
+                                }
+                                HitAction::CycleRarity => {
+                                    if let Some(ref mut it) = st.item {
+                                        it.filter_rarity = it.filter_rarity.next();
                                     }
                                 }
                                 HitAction::ToggleMutated => {
