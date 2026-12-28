@@ -644,7 +644,7 @@ fn main() {
                                 "Total ({tab_disp}): {tot_fmt}  |  {} val. / {} sin precio",
                                 val.priced_count, val.unpriced_count
                             )];
-                            for it in val.items.iter().take(5) {
+                            for it in &val.items {
                                 let qty = if it.stack_size > 1 {
                                     format!("{}x ", it.stack_size)
                                 } else {
@@ -666,7 +666,7 @@ fn main() {
                                     } else {
                                         "sin precio"
                                     };
-                                    summary_rows.push(format!("• {qty}{} ({kind})", it.name));
+                                    summary_rows.push(format!("[SIN] {qty}{} ({kind})", it.name));
                                 }
                             }
                             if val.items.is_empty() {
@@ -694,6 +694,7 @@ fn main() {
                                 gst.status_text = format!("Alijo: {tot_fmt} ({n_items} ítems)");
                                 gst.push_log(format!("Alijo \"{tab_disp}\": {tot_fmt}"));
                             }
+                            crate::gui::reset_main_scroll();
                             crate::gui::notify_gui_update();
                         }
                         Err(e) => {

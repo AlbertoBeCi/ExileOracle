@@ -106,7 +106,14 @@ static GUI_HWND: Mutex<Option<isize>> = Mutex::new(None);
 static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
 static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
 static LIST_SCROLL: Mutex<usize> = Mutex::new(0);
+static MAIN_SCROLL: Mutex<usize> = Mutex::new(0);
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
+
+const MAIN_VISIBLE_SCROLL: usize = 9;
+
+pub fn reset_main_scroll() {
+    *MAIN_SCROLL.lock().unwrap() = 0;
+}
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None); // 0 = account_name, 1 = stash_tab_name
 
@@ -716,8 +723,8 @@ unsafe extern "system" fn gui_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let tab = *ACTIVE_TAB.lock().unwrap();
+            let delta = ((wparam.0 >> 16) as u16) as i16;
             if tab == ActiveTab::Rumours || tab == ActiveTab::TempleGuide {
-                let delta = ((wparam.0 >> 16) as u16) as i16;
                 let total = if tab == ActiveTab::Rumours {
                     crate::rumours::EXPEDITION_RUMOURS.len()
                 } else {
@@ -731,6 +738,39 @@ unsafe extern "system" fn gui_wnd_proc(
                     *sc = sc.saturating_sub(2);
                 }
                 let _ = InvalidateRect(hwnd, None, false);
+            } else if tab == ActiveTab::Main {
+                let row_count = GUI_SHARED
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.state.lock().ok().map(|st| st.last_rows.len())))
+                    .unwrap_or(0);
+                let list_len = row_count.saturating_sub(
+                    GUI_SHARED
+                        .lock()
+                        .ok()
+                        .and_then(|g| {
+                            g.as_ref().and_then(|s| {
+                                s.state.lock().ok().map(|st| {
+                                    usize::from(
+                                        st.last_rows
+                                            .first()
+                                            .is_some_and(|l| l.starts_with("Total (")),
+                                    )
+                                })
+                            })
+                        })
+                        .unwrap_or(0),
+                );
+                if list_len > MAIN_VISIBLE_SCROLL {
+                    let max_scroll = list_len.saturating_sub(MAIN_VISIBLE_SCROLL);
+                    let mut sc = MAIN_SCROLL.lock().unwrap();
+                    if delta < 0 {
+                        *sc = (*sc + 2).min(max_scroll);
+                    } else if delta > 0 {
+                        *sc = sc.saturating_sub(2);
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
             }
             LRESULT(0)
         }
@@ -1312,6 +1352,29 @@ unsafe fn paint_gui(hwnd: HWND) {
             draw_scrollbar(hdc, cw - 34, panel_top + 38, panel_bottom - 12, total, LIST_VISIBLE, scroll, C_GOLD);
         } else {
             if !st.last_rows.is_empty() {
+                let has_pinned_total = st
+                    .last_rows
+                    .first()
+                    .is_some_and(|l| l.starts_with("Total ("));
+                let body_rows: &[String] = if has_pinned_total {
+                    &st.last_rows[1..]
+                } else {
+                    &st.last_rows
+                };
+                let total_body = body_rows.len();
+                let is_scrollable = total_body > MAIN_VISIBLE_SCROLL;
+                let scroll = if is_scrollable {
+                    (*MAIN_SCROLL.lock().unwrap()).min(total_body.saturating_sub(MAIN_VISIBLE_SCROLL))
+                } else {
+                    0
+                };
+                let vis_count = if is_scrollable {
+                    MAIN_VISIBLE_SCROLL
+                } else {
+                    total_body
+                };
+                let end = (scroll + vis_count).min(total_body);
+
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(accent_bright));
                 let last_hdr = if is_temple_mode {
@@ -1321,22 +1384,46 @@ unsafe fn paint_gui(hwnd: HWND) {
                 } else {
                     "Último escaneo de Runas"
                 };
-                draw_text_line(hdc, last_hdr, 34, y, cw - 34, y + 20);
-                y += 24;
+                draw_text_line(hdc, last_hdr, 34, y, 400, y + 20);
+                if total_body > 0 {
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    let count_txt = if is_scrollable {
+                        format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total_body)
+                    } else {
+                        format!("{total_body} ítems")
+                    };
+                    draw_text_right(hdc, &count_txt, 400, y, cw - 44, y + 20);
+                }
+                y += 22;
 
+                if has_pinned_total {
+                    SelectObject(hdc, font_bold);
+                    SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                    draw_text_line(hdc, &st.last_rows[0], 34, y, cw - 44, y + 20);
+                    y += 24;
+                } else {
+                    y += 2;
+                }
+
+                let list_top = y;
+                let right_pad = if is_scrollable { cw - 44 } else { cw - 34 };
                 SelectObject(hdc, font_body);
-                for line in st.last_rows.iter().take(6) {
+                for line in &body_rows[scroll..end] {
                     let is_best = line.contains("[BEST]");
                     let is_path = line.contains("Path #") || line.contains("[Camino]");
                     let is_side = line.contains("ponla") || line.contains("[Sala lateral]");
                     let is_val = line.starts_with("[VAL]");
-                    if is_best || is_path || is_side || is_val {
+                    let is_sin = line.starts_with("[SIN]");
+                    if is_best || is_path || is_side || is_val || is_sin {
                         let (tag, bg_c, tx_c) = if is_best {
                             ("BEST", C_GOLD_FILL, C_GOLD_BRIGHT)
                         } else if is_path {
                             ("PATH", C_GOLD_FILL, C_GOLD_BRIGHT)
                         } else if is_val {
                             ("VAL", C_JADE_FILL, C_JADE_BRIGHT)
+                        } else if is_sin {
+                            ("SIN", (38, 36, 36), C_TEXT_MUTED)
                         } else {
                             ("SALA", C_CYAN_FILL, C_CYAN_BRIGHT)
                         };
@@ -1348,6 +1435,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                         let clean = line
                             .replace("[BEST]", "")
                             .replace("[VAL]", "")
+                            .replace("[SIN]", "")
                             .trim()
                             .to_string();
                         SetTextColor(
@@ -1356,20 +1444,35 @@ unsafe fn paint_gui(hwnd: HWND) {
                                 C_GOLD_BRIGHT
                             } else if is_val {
                                 C_JADE_BRIGHT
+                            } else if is_sin {
+                                C_TEXT_MUTED
                             } else {
                                 C_TEXT
                             }),
                         );
-                        draw_text_line(hdc, &clean, 86, y - 1, cw - 34, y + 20);
+                        draw_text_line(hdc, &clean, 86, y - 1, right_pad, y + 20);
                     } else {
                         SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                        draw_text_line(hdc, line, 34, y - 1, cw - 34, y + 20);
+                        draw_text_line(hdc, line, 34, y - 1, right_pad, y + 20);
                     }
                     y += 22;
                 }
-                y += 6;
-                draw_hline(hdc, 34, cw - 34, y, C_BORDER_SUBTLE, 1);
-                y += 10;
+                if is_scrollable {
+                    draw_scrollbar(
+                        hdc,
+                        cw - 34,
+                        list_top,
+                        panel_bottom - 12,
+                        total_body,
+                        MAIN_VISIBLE_SCROLL,
+                        scroll,
+                        accent,
+                    );
+                } else {
+                    y += 6;
+                    draw_hline(hdc, 34, cw - 34, y, C_BORDER_SUBTLE, 1);
+                    y += 10;
+                }
             } else {
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_TEXT_SOFT));
