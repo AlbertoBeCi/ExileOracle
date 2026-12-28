@@ -373,6 +373,18 @@ pub fn value_entries(
     )
 }
 
+/// Ignores items from the "Tablets" and "Trials" sub-tabs of the Fragment Stash Tab
+/// (Precursor Tablets, Djinn Baryas, Inscribed Ultimatums), keeping Fragments intact.
+pub fn is_tablet_or_trial_item(e: &RawStashEntry) -> bool {
+    let check = |s: &str| {
+        let low = s.trim().to_lowercase();
+        low.contains("precursor tablet")
+            || low.contains("djinn barya")
+            || low.contains("inscribed ultimatum")
+    };
+    check(&e.base_type) || check(&e.type_line) || check(&e.name)
+}
+
 /// Values raw Trade 2 entries filtered by `tab_filter` (empty = all tabs) while skipping
 /// any stash tab whose name appears in the comma-separated `excluded_tabs_csv` list.
 pub fn value_entries_with_exclusions(
@@ -398,6 +410,9 @@ pub fn value_entries_with_exclusions(
 
     for e in entries {
         if !seen_ids.insert(e.listing_id.as_str()) {
+            continue;
+        }
+        if is_tablet_or_trial_item(e) {
             continue;
         }
         if !excluded.is_empty() {
@@ -1330,5 +1345,104 @@ mod tests {
         let json = serde_json::to_string(&p).expect("serialize payload");
         assert!(json.contains(r#""status":{"option":"online"}"#));
         assert!(json.contains(r#""sale_type":{"option":"any"}"#));
+    }
+
+    #[test]
+    fn test_ignores_tablets_and_trials_keeps_fragments() {
+        let db = PriceDb::from_cache(PriceCache {
+            league: "Standard".into(),
+            updated_at_unix: 0,
+            updated_at_iso: "2026-01-01T00:00:00Z".into(),
+            rates: CurrencyRates {
+                exalted_per_divine: 150.0,
+                chaos_per_divine: 25.0,
+            },
+            items: vec![],
+            stash_items: vec![PriceItem {
+                id: "breachstone".into(),
+                name: "Breachstone".into(),
+                category: "Fragment".into(),
+                divine_value: 0.5,
+                chaos_value: 12.5,
+                exalted_value: 75.0,
+                volume_primary_value: 500.0,
+            }],
+        });
+        let raw = vec![
+            RawStashEntry {
+                listing_id: "t1".into(),
+                display_name: "Breach Precursor Tablet".into(),
+                name: "".into(),
+                type_line: "Breach Precursor Tablet".into(),
+                base_type: "Breach Precursor Tablet".into(),
+                rarity: "Magic".into(),
+                stack_size: 1,
+                stash_name: "Fragments".into(),
+                x: 0,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "t2".into(),
+                display_name: "Visions of Paradise".into(),
+                name: "Visions of Paradise".into(),
+                type_line: "Precursor Tablet".into(),
+                base_type: "Precursor Tablet".into(),
+                rarity: "Unique".into(),
+                stack_size: 1,
+                stash_name: "Fragments".into(),
+                x: 1,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "tr1".into(),
+                display_name: "Djinn Barya".into(),
+                name: "".into(),
+                type_line: "Djinn Barya".into(),
+                base_type: "Djinn Barya".into(),
+                rarity: "Normal".into(),
+                stack_size: 1,
+                stash_name: "Fragments".into(),
+                x: 2,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "tr2".into(),
+                display_name: "Inscribed Ultimatum".into(),
+                name: "".into(),
+                type_line: "Inscribed Ultimatum".into(),
+                base_type: "Inscribed Ultimatum".into(),
+                rarity: "Normal".into(),
+                stack_size: 1,
+                stash_name: "Fragments".into(),
+                x: 3,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "f1".into(),
+                display_name: "Breachstone".into(),
+                name: "".into(),
+                type_line: "Breachstone".into(),
+                base_type: "Breachstone".into(),
+                rarity: "Currency".into(),
+                stack_size: 1,
+                stash_name: "Fragments".into(),
+                x: 4,
+                y: 0,
+            },
+        ];
+
+        let val = value_entries_with_exclusions(
+            &raw,
+            "Test#1234",
+            "",
+            "uniques, únicos, unique",
+            "Standard",
+            5,
+            false,
+            &db,
+        );
+        assert_eq!(val.items.len(), 1);
+        assert_eq!(val.items[0].name, "Breachstone");
+        assert!((val.total_div - 0.5).abs() < 1e-6);
     }
 }
