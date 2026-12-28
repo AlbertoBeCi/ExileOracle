@@ -572,7 +572,7 @@ fn main() {
 
                 let scan_all_public = force_scan_all.swap(false, Ordering::Relaxed);
                 force_scan.store(false, Ordering::Relaxed);
-                let (mut scan_mode, account_name, stash_tab_name, league_now) = {
+                let (mut scan_mode, account_name, _stash_tab_name, league_now) = {
                     let c = cfg_ref.lock().unwrap();
                     let lg = db_ref
                         .read()
@@ -643,7 +643,11 @@ fn main() {
                     set_status_and_log(
                         &gui_ref,
                         StatusKind::Busy,
-                        "Analizando alijo (Currency privada o Trade 2)…",
+                        if scan_all_public {
+                            "Consultando pestañas públicas (Trade 2)…".to_string()
+                        } else {
+                            "Analizando pestaña abierta en local (poe.ninja)…".to_string()
+                        },
                         None,
                     );
                     let was_vis = state_ref
@@ -701,15 +705,10 @@ fn main() {
                     } else {
                         match private_curr {
                             Some(val) => Ok(val),
-                            None => {
-                                let db_guard = db_ref.read().unwrap();
-                                stash_api::fetch_and_value_stash(
-                                    &account_name,
-                                    &stash_tab_name,
-                                    &league_now,
-                                    &db_guard,
-                                )
-                            }
+                            None => Err(
+                                "Pestaña local no detectada (F7 solo valora en local contra poe.ninja). Usa \"Valorar todo (públicas)\" para Trade 2."
+                                    .to_string(),
+                            ),
                         }
                     };
                     match res {

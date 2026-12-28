@@ -479,6 +479,7 @@ fn post_search_filtered(
     Ok((parsed, wait))
 }
 
+#[cfg(test)]
 fn post_search(
     client: &Client,
     league: &str,
@@ -554,6 +555,7 @@ fn fetch_batch(
 }
 
 /// Queries public unpriced listings for `account_name` in `league` and values items in `tab_name`.
+#[cfg(test)]
 pub fn fetch_and_value_stash(
     account_name: &str,
     tab_name: &str,
@@ -829,6 +831,7 @@ where
     ))
 }
 
+#[cfg(test)]
 fn tab_filter_or_empty(s: &str) -> &str {
     s.trim()
 }
