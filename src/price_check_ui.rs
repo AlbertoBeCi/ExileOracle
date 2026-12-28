@@ -932,9 +932,10 @@ unsafe fn paint_popup(hwnd: HWND) {
     }
     y = py + 28;
 
-    // Interactive Mod checkboxes card (with P2/S3/TOT badges & scrollable wheel)
+    // Interactive Mod checkboxes card (with P2/S3/TOT/ENC/SKL/VAL badges & scrollable wheel)
     let mod_rows_vis = item.mods.len().clamp(1, MAX_VISIBLE_MODS) as i32;
-    let mod_card_h = mod_rows_vis * MOD_ROW_H + 10;
+    let has_more_mods = item.mods.len() > MAX_VISIBLE_MODS;
+    let mod_card_h = mod_rows_vis * MOD_ROW_H + if has_more_mods { 22 } else { 10 };
     let mod_card = (14, y, cw - 14, y + mod_card_h);
     draw_round(hdc, mod_card, 8, p.card, p.border_subtle);
 
@@ -1060,6 +1061,22 @@ unsafe fn paint_popup(hwnd: HWND) {
                     hits.push((inc_r, HitAction::IncMod(vi)));
                 }
             }
+        }
+        if has_more_mods {
+            let end_idx = (start + MAX_VISIBLE_MODS).min(item.mods.len());
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.text_faint));
+            draw_text(
+                hdc,
+                &format!(
+                    "Mostrando {}–{} de {} afijos (usa la rueda del ratón)",
+                    start + 1,
+                    end_idx,
+                    item.mods.len()
+                ),
+                (mod_card.0 + 10, mod_card.3 - 16, mod_card.2 - 10, mod_card.3 - 2),
+                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+            );
         }
     }
     y += mod_card_h + 6;

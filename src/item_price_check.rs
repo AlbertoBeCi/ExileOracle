@@ -61,10 +61,11 @@ impl ItemRarity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModKind {
     Pseudo,
-    Explicit,
+    Skill,
+    Enchant,
     Implicit,
     Fractured,
-    Enchant,
+    Explicit,
     Rune,
     Crafted,
     Desecrated,
@@ -74,10 +75,11 @@ impl ModKind {
     pub fn group_key(self) -> &'static str {
         match self {
             Self::Pseudo => "pseudo",
-            Self::Explicit => "explicit",
+            Self::Skill => "skill",
+            Self::Enchant => "enchant",
             Self::Implicit => "implicit",
             Self::Fractured => "fractured",
-            Self::Enchant => "enchant",
+            Self::Explicit => "explicit",
             Self::Rune => "rune",
             Self::Crafted => "crafted",
             Self::Desecrated => "desecrated",
@@ -87,10 +89,11 @@ impl ModKind {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Pseudo => "TOT",
-            Self::Explicit => "EXP",
+            Self::Skill => "SKL",
+            Self::Enchant => "ENC",
             Self::Implicit => "IMP",
             Self::Fractured => "FRC",
-            Self::Enchant => "ENC",
+            Self::Explicit => "EXP",
             Self::Rune => "RUN",
             Self::Crafted => "CRF",
             Self::Desecrated => "DES",
@@ -847,7 +850,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut stack_size: u32 = 1;
     let mut unidentified = false;
     let mut corrupted = false;
-    let mut mutated = false;
+    let mut mutated = item_class.to_ascii_lowercase().starts_with("vaal ");
     let mut phys_avg = 0.0f64;
     let mut ele_avg = 0.0f64;
     let mut aps = 0.0f64;
@@ -857,6 +860,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut mods: Vec<ParsedMod> = Vec::new();
     let mut saw_ilvl = false;
 
+    let mut mod_sections_seen = 0usize;
     for sec in sections.iter().skip(1) {
         if sec.len() == 1 && sec[0].eq_ignore_ascii_case("Corrupted") {
             corrupted = true;
@@ -872,6 +876,13 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         {
             mutated = true;
             continue;
+        }
+        // Detect "Vaal Gloves: Item Level 73" or "Vaal ..." header lines in Cultivated Vaal Uniques
+        if sec.iter().any(|l| {
+            let ll = l.to_ascii_lowercase();
+            ll.starts_with("vaal ") && ll.contains("item level")
+        }) {
+            mutated = true;
         }
         if sec[0].starts_with("Note:") || sec[0].starts_with("Place into") {
             continue;
@@ -894,8 +905,8 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
 
         let mut is_prop_sec = false;
         for &line in sec {
-            if let Some(rest) = line.strip_prefix("Item Level:") {
-                ilvl = parse_first_u32(rest);
+            if let Some(pos) = line.find("Item Level:") {
+                ilvl = parse_first_u32(&line[pos + 11..]);
                 saw_ilvl = true;
                 is_prop_sec = true;
             } else if let Some(rest) = line.strip_prefix("Quality:") {
@@ -966,13 +977,15 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             continue;
         }
 
+        let sec_is_small_pre_mod = mod_sections_seen == 0 && sec.len() <= 2 && rarity == ItemRarity::Unique;
+        let mut added_in_sec = false;
         let mut pending_header: Option<(ModKind, Option<String>)> = None;
         for &line in sec {
             let low = line.to_ascii_lowercase();
-            if low.contains("(mutated)")
+            let line_is_mutated = low.contains("(mutated)")
                 || low.contains("mutated modifier")
-                || low.contains("cultivated")
-            {
+                || low.contains("cultivated");
+            if line_is_mutated {
                 mutated = true;
             }
             if let Some(hdr) = parse_advanced_mod_header(line) {
@@ -997,7 +1010,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 continue;
             }
 
-            let (kind, tier_label) = if let Some((hk, ht)) = pending_header.clone() {
+            let (kind, tier_label) = if low.starts_with("grants skill:") {
+                (ModKind::Skill, Some("SKL".to_string()))
+            } else if let Some((hk, ht)) = pending_header.clone() {
                 (hk, ht)
             } else if low.ends_with("(implicit)") {
                 (ModKind::Implicit, Some("IMP".to_string()))
@@ -1011,6 +1026,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 (ModKind::Crafted, Some("CRF".to_string()))
             } else if low.ends_with("(desecrated)") {
                 (ModKind::Desecrated, Some("DES".to_string()))
+            } else if sec_is_small_pre_mod {
+                // On corrupted/Vaal Uniques, a 1-2 line section before explicit mods is the Enchant/Implicit
+                (ModKind::Enchant, Some("ENC".to_string()))
             } else {
                 (ModKind::Explicit, None)
             };
@@ -1028,7 +1046,10 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                     v
                 }
             });
-            let is_primary = is_high_value_template(&template) && kind != ModKind::Rune;
+            let is_unique_special = rarity == ItemRarity::Unique
+                && (matches!(kind, ModKind::Enchant | ModKind::Skill) || line_is_mutated);
+            let is_primary =
+                is_unique_special || (rarity == ItemRarity::Rare && is_high_value_template(&template) && kind != ModKind::Rune);
             mods.push(ParsedMod {
                 raw_text: line.to_string(),
                 clean_text,
@@ -1038,13 +1059,34 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 value: val,
                 min_filter,
                 stat_id: None,
-                enabled: false,
+                enabled: is_unique_special,
                 is_primary,
             });
+            added_in_sec = true;
+        }
+        if added_in_sec {
+            mod_sections_seen += 1;
         }
     }
 
-    // Prepend pseudo-stats (total Life, total Elemental Resistance, Chaos Res)
+    // On Cultivated Vaal Uniques, also auto-enable the last explicit mod (the Vaal mutated roll)
+    // when no explicit "(mutated)" tag was present in the clipboard
+    if rarity == ItemRarity::Unique && mutated {
+        let has_explicit_enabled = mods
+            .iter()
+            .any(|m| m.kind == ModKind::Explicit && m.enabled);
+        if !has_explicit_enabled {
+            if let Some(last_exp) = mods.iter_mut().rev().find(|m| m.kind == ModKind::Explicit) {
+                last_exp.enabled = true;
+                last_exp.is_primary = true;
+                if last_exp.tier_label.is_none() {
+                    last_exp.tier_label = Some("VAL".to_string());
+                }
+            }
+        }
+    }
+
+    // Prepend pseudo-stats (for Rares, pseudos go first; for Uniques, special Enchant/Skill/Vaal mods go first!)
     let pseudos = compute_pseudo_mods(&mods, rarity);
     let has_pseudo_life = pseudos
         .iter()
@@ -1053,7 +1095,6 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         .iter()
         .any(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"));
 
-    // For Quick Price default: if pseudo Life/EleRes are enabled, don't also double-enable raw life/ele res
     let mut extra_enabled = 0usize;
     for m in &mut mods {
         if rarity == ItemRarity::Rare && m.is_primary {
@@ -1072,8 +1113,26 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         }
     }
 
-    let mut all_mods = pseudos;
-    all_mods.extend(mods);
+    let mut all_mods = if rarity == ItemRarity::Unique {
+        // Put enabled Vaal/Enchant/Skill mods right at the top so they are always visible without scrolling
+        let mut special: Vec<ParsedMod> = Vec::new();
+        let mut rest: Vec<ParsedMod> = Vec::new();
+        for m in mods {
+            if m.enabled || matches!(m.kind, ModKind::Enchant | ModKind::Skill) {
+                special.push(m);
+            } else {
+                rest.push(m);
+            }
+        }
+        special.extend(pseudos);
+        special.extend(rest);
+        special
+    } else {
+        let mut combined = pseudos;
+        combined.extend(mods);
+        combined
+    };
+    let _ = &mut all_mods;
 
     let phys_dps = if phys_avg > 0.0 && aps > 0.0 {
         Some((phys_avg * aps * 10.0).round() / 10.0)
@@ -2450,5 +2509,43 @@ Corrupted";
         assert!(is_local_equipment_class("Body Armours"));
         assert!(!is_local_equipment_class("Rings"));
         assert!(!is_local_equipment_class("Amulets"));
+    }
+
+    #[test]
+    fn test_vaal_gloves_atziri_auto_enables_enchant_skill_and_mutated_mod() {
+        let clip = "\
+Item Class: Gloves
+Rarity: Unique
+Atziri's Acuity
+Moulded Mitts
+--------
+Vaal Gloves: Item Level: 73
+Armour: 241
+--------
+Requires: Level 33, 42 Str
+--------
+Damage Penetrates 13(10-15)% Fire Resistance
+--------
+Grants Skill: Level 16 Herald of the Royal Queen
+--------
+171(150-200)% increased Armour
++119(100-150) to maximum Life
+Leech 10% of Physical Attack Damage as Life
+39(30-50)% increased Magnitude of Bleeding you inflict
+--------
+Corrupted";
+
+        let item = parse_poe2_clipboard(clip).expect("parsed vaal atziri");
+        assert!(item.mutated);
+        assert!(item.filter_mutated);
+        assert_eq!(item.filter_corrupted, CorruptedFilter::Yes);
+        assert_eq!(item.ilvl, Some(73));
+
+        // First 3 mods at the top must be the auto-enabled Enchant, Skill, and Vaal mutated roll!
+        let enabled: Vec<&ParsedMod> = item.mods.iter().filter(|m| m.enabled).collect();
+        assert_eq!(enabled.len(), 3, "expected 3 auto-enabled special mods, got {enabled:?}");
+        assert_eq!(enabled[0].kind, ModKind::Enchant);
+        assert_eq!(enabled[1].kind, ModKind::Skill);
+        assert!(enabled[2].template.contains("magnitude of bleeding"));
     }
 }
