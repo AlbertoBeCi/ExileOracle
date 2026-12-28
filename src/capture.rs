@@ -48,6 +48,32 @@ pub fn gamepad_buttons_mask() -> u16 {
     mask
 }
 
+/// Returns XInput buttons + Left Analog Stick mapped to virtual D-Pad bits
+/// (`0x0001`=Up, `0x0002`=Down, `0x0004`=Left, `0x0008`=Right) for UI navigation.
+pub fn gamepad_nav_mask() -> u16 {
+    let mut mask = 0u16;
+    const DEADZONE: i16 = 16000;
+    unsafe {
+        for user_index in 0..4u32 {
+            let mut state = XINPUT_STATE::default();
+            if XInputGetState(user_index, &mut state) == 0 {
+                mask |= state.Gamepad.wButtons.0;
+                if state.Gamepad.sThumbLY > DEADZONE {
+                    mask |= 0x0001;
+                } else if state.Gamepad.sThumbLY < -DEADZONE {
+                    mask |= 0x0002;
+                }
+                if state.Gamepad.sThumbLX < -DEADZONE {
+                    mask |= 0x0004;
+                } else if state.Gamepad.sThumbLX > DEADZONE {
+                    mask |= 0x0008;
+                }
+            }
+        }
+    }
+    mask
+}
+
 pub fn is_escape_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16) & 0x8000 != 0 }
 }

@@ -40,6 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_APP_SHOW_PC: u32 = WM_APP + 30;
 const WM_APP_REFRESH_PC: u32 = WM_APP + 31;
 const WM_APP_HIDE_PC: u32 = WM_APP + 33;
+const WM_APP_PAD_NAV: u32 = WM_APP + 34;
+const WM_APP_PAD_ACTIVATE: u32 = WM_APP + 35;
 
 const POPUP_W: i32 = 532;
 const POPUP_MAX_H: i32 = 820;
@@ -136,6 +138,7 @@ static PREVIEW_LISTING: Mutex<Option<MarketListing>> = Mutex::new(None);
 static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
 static PC_HITS: Mutex<Vec<((i32, i32, i32, i32), HitAction)>> = Mutex::new(Vec::new());
 static PC_HOVER: Mutex<Option<HitAction>> = Mutex::new(None);
+static PC_FOCUS: Mutex<Option<HitAction>> = Mutex::new(None);
 
 const PREVIEW_W: i32 = 412;
 const PREVIEW_H: i32 = 500;
@@ -287,6 +290,36 @@ pub fn hide_price_check_popup() {
     if raw != 0 {
         unsafe {
             let _ = PostMessageW(HWND(raw as *mut _), WM_APP_HIDE_PC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Navigates the WCAG focus ring inside the Price Check popup (`1=Up, 2=Down, 3=Left, 4=Right`).
+pub fn navigate_price_check(dir: u8) {
+    let raw = PC_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                HWND(raw as *mut _),
+                WM_APP_PAD_NAV,
+                WPARAM(dir as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// Activates the currently focused control in the Price Check popup (Xbox `A` button).
+pub fn activate_price_check_focus() {
+    let raw = PC_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                HWND(raw as *mut _),
+                WM_APP_PAD_ACTIVATE,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 }
@@ -1479,7 +1512,28 @@ unsafe fn paint_popup(hwnd: HWND) {
         hits = dd_hits;
     }
 
-    *PC_HITS.lock().unwrap() = hits;
+    *PC_HITS.lock().unwrap() = hits.clone();
+
+    if let Some(focused_act) = *PC_FOCUS.lock().unwrap() {
+        if let Some((r, _)) = hits.iter().find(|(_, a)| *a == focused_act) {
+            let fr = (
+                (r.0 - 2).max(1),
+                (r.1 - 2).max(1),
+                (r.2 + 2).min(cw - 1),
+                (r.3 + 2).min(ch - 1),
+            );
+            let ring_br = CreateSolidBrush(rgb((255, 224, 110)));
+            let top = RECT { left: fr.0, top: fr.1, right: fr.2, bottom: fr.1 + 2 };
+            let bot = RECT { left: fr.0, top: fr.3 - 2, right: fr.2, bottom: fr.3 };
+            let lft = RECT { left: fr.0, top: fr.1, right: fr.0 + 2, bottom: fr.3 };
+            let rgt = RECT { left: fr.2 - 2, top: fr.1, right: fr.2, bottom: fr.3 };
+            let _ = FillRect(hdc, &top, ring_br);
+            let _ = FillRect(hdc, &bot, ring_br);
+            let _ = FillRect(hdc, &lft, ring_br);
+            let _ = FillRect(hdc, &rgt, ring_br);
+            let _ = DeleteObject(ring_br);
+        }
+    }
 
     let _ = BitBlt(hdc_win, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
     SelectObject(hdc, old_font);
@@ -1502,16 +1556,47 @@ unsafe extern "system" fn pc_wnd_proc(
     match msg {
         WM_APP_SHOW_PC => {
             hide_preview_window();
+            *PC_FOCUS.lock().unwrap() = None;
             reposition_popup_beside_inventory(hwnd);
             PC_VISIBLE.store(true, Ordering::SeqCst);
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_APP_HIDE_PC => {
-            hide_preview_window();
-            PC_VISIBLE.store(false, Ordering::SeqCst);
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            let had_dd = PC_STATE
+                .lock()
+                .ok()
+                .and_then(|mut g| {
+                    g.as_mut().map(|s| {
+                        let open = s.open_dd != OpenDropdown::None;
+                        s.open_dd = OpenDropdown::None;
+                        open
+                    })
+                })
+                .unwrap_or(false);
+            if had_dd {
+                *PC_FOCUS.lock().unwrap() = None;
+                let _ = InvalidateRect(hwnd, None, false);
+            } else {
+                hide_preview_window();
+                *PC_FOCUS.lock().unwrap() = None;
+                PC_VISIBLE.store(false, Ordering::SeqCst);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
             LRESULT(0)
+        }
+        WM_APP_PAD_NAV => {
+            step_gamepad_focus(hwnd, wparam.0 as u8);
+            LRESULT(0)
+        }
+        WM_APP_PAD_ACTIVATE => {
+            let focused = *PC_FOCUS.lock().unwrap();
+            if let Some(act) = focused {
+                execute_hit_action(hwnd, act, true)
+            } else {
+                step_gamepad_focus(hwnd, 2);
+                LRESULT(0)
+            }
         }
         WM_APP_REFRESH_PC => {
             let _ = InvalidateRect(hwnd, None, false);
@@ -1571,6 +1656,7 @@ unsafe extern "system" fn pc_wnd_proc(
             if *hv != found {
                 *hv = found;
                 drop(hv);
+                *PC_FOCUS.lock().unwrap() = None;
                 if let Some(HitAction::EyePreview(idx)) = found {
                     show_preview_for_listing(hwnd, idx);
                 } else {
@@ -1642,10 +1728,202 @@ unsafe extern "system" fn pc_wnd_proc(
                 return LRESULT(0);
             };
 
+            *PC_FOCUS.lock().unwrap() = None;
+            execute_hit_action(hwnd, action, false)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Pure 2D spatial focus selector for WCAG-style D-Pad / joystick navigation.
+pub fn spatial_next_focus(rects: &[(i32, i32, i32, i32)], cur_idx: usize, dir: u8) -> usize {
+    if rects.is_empty() || cur_idx >= rects.len() {
+        return 0;
+    }
+    let cur = rects[cur_idx];
+    let cur_cx = (cur.0 + cur.2) as f64 * 0.5;
+    let cur_cy = (cur.1 + cur.3) as f64 * 0.5;
+
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &(l, t, r, b)) in rects.iter().enumerate() {
+        if i == cur_idx {
+            continue;
+        }
+        let cx = (l + r) as f64 * 0.5;
+        let cy = (t + b) as f64 * 0.5;
+        let dx = cx - cur_cx;
+        let dy = cy - cur_cy;
+        let score = match dir {
+            1 if cy < cur_cy - 4.0 => Some(-dy + 2.5 * dx.abs()),
+            2 if cy > cur_cy + 4.0 => Some(dy + 2.5 * dx.abs()),
+            3 if dy.abs() <= 16.0 && cx < cur_cx - 4.0 => Some(-dx + 3.0 * dy.abs()),
+            4 if dy.abs() <= 16.0 && cx > cur_cx + 4.0 => Some(dx + 3.0 * dy.abs()),
+            _ => None,
+        };
+        if let Some(sc) = score {
+            if best.map_or(true, |(_, b_sc)| sc < b_sc) {
+                best = Some((i, sc));
+            }
+        }
+    }
+    if let Some((idx, _)) = best {
+        return idx;
+    }
+    match dir {
+        1 | 3 => {
+            if cur_idx == 0 {
+                rects.len() - 1
+            } else {
+                cur_idx - 1
+            }
+        }
+        _ => (cur_idx + 1) % rects.len(),
+    }
+}
+
+unsafe fn step_gamepad_focus(hwnd: HWND, dir: u8) {
+    let hits = PC_HITS.lock().unwrap().clone();
+    if hits.is_empty() {
+        return;
+    }
+    let open_dd = PC_STATE
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.open_dd))
+        .unwrap_or(OpenDropdown::None);
+
+    if open_dd != OpenDropdown::None {
+        let dd_items: Vec<HitAction> = hits
+            .iter()
+            .filter_map(|(_, a)| match a {
+                HitAction::PickCurrency(_) | HitAction::PickMode(_) | HitAction::PickIndexed(_) => {
+                    Some(*a)
+                }
+                _ => None,
+            })
+            .collect();
+        if !dd_items.is_empty() {
+            let cur = *PC_FOCUS.lock().unwrap();
+            let pos = cur.and_then(|c| dd_items.iter().position(|&a| a == c));
+            let next = match pos {
+                None => dd_items[0],
+                Some(i) => {
+                    if dir == 1 || dir == 3 {
+                        dd_items[if i == 0 { dd_items.len() - 1 } else { i - 1 }]
+                    } else {
+                        dd_items[(i + 1) % dd_items.len()]
+                    }
+                }
+            };
+            *PC_FOCUS.lock().unwrap() = Some(next);
+            hide_preview_window();
+            let _ = InvalidateRect(hwnd, None, false);
+            return;
+        }
+    }
+
+    let cur_opt = *PC_FOCUS.lock().unwrap();
+
+    // Auto-scroll visible mods or listings when stepping past the edge
+    if let Some(cur_act) = cur_opt {
+        if dir == 1 || dir == 2 {
+            if let Ok(mut guard) = PC_STATE.lock() {
+                if let Some(ref mut st) = *guard {
+                    match cur_act {
+                        HitAction::ToggleMod(idx) | HitAction::DecMod(idx) | HitAction::IncMod(idx) => {
+                            if let Some(ref it) = st.item {
+                                let max_sc = it.mods.len().saturating_sub(MAX_VISIBLE_MODS);
+                                if dir == 1 && idx == st.mod_scroll && st.mod_scroll > 0 {
+                                    st.mod_scroll -= 1;
+                                    let next_idx = idx - 1;
+                                    let next_act = match cur_act {
+                                        HitAction::ToggleMod(_) => HitAction::ToggleMod(next_idx),
+                                        HitAction::DecMod(_) => HitAction::DecMod(next_idx),
+                                        _ => HitAction::IncMod(next_idx),
+                                    };
+                                    *PC_FOCUS.lock().unwrap() = Some(next_act);
+                                    hide_preview_window();
+                                    drop(guard);
+                                    let _ = InvalidateRect(hwnd, None, false);
+                                    return;
+                                }
+                                let last_vis = (st.mod_scroll + MAX_VISIBLE_MODS).min(it.mods.len()).saturating_sub(1);
+                                if dir == 2 && idx == last_vis && st.mod_scroll < max_sc {
+                                    st.mod_scroll += 1;
+                                    let next_idx = idx + 1;
+                                    let next_act = match cur_act {
+                                        HitAction::ToggleMod(_) => HitAction::ToggleMod(next_idx),
+                                        HitAction::DecMod(_) => HitAction::DecMod(next_idx),
+                                        _ => HitAction::IncMod(next_idx),
+                                    };
+                                    *PC_FOCUS.lock().unwrap() = Some(next_act);
+                                    hide_preview_window();
+                                    drop(guard);
+                                    let _ = InvalidateRect(hwnd, None, false);
+                                    return;
+                                }
+                            }
+                        }
+                        HitAction::EyePreview(idx) => {
+                            if let SearchStatus::Done(ref res) = st.search {
+                                let max_sc = res.listings.len().saturating_sub(5);
+                                if dir == 1 && idx == st.list_scroll && st.list_scroll > 0 {
+                                    st.list_scroll -= 1;
+                                    let next_act = HitAction::EyePreview(idx - 1);
+                                    *PC_FOCUS.lock().unwrap() = Some(next_act);
+                                    drop(guard);
+                                    show_preview_for_listing(hwnd, idx - 1);
+                                    let _ = InvalidateRect(hwnd, None, false);
+                                    return;
+                                }
+                                let last_vis = (st.list_scroll + 5).min(res.listings.len()).saturating_sub(1);
+                                if dir == 2 && idx == last_vis && st.list_scroll < max_sc {
+                                    st.list_scroll += 1;
+                                    let next_act = HitAction::EyePreview(idx + 1);
+                                    *PC_FOCUS.lock().unwrap() = Some(next_act);
+                                    drop(guard);
+                                    show_preview_for_listing(hwnd, idx + 1);
+                                    let _ = InvalidateRect(hwnd, None, false);
+                                    return;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let next_act = match cur_opt.and_then(|c| hits.iter().position(|(_, a)| *a == c)) {
+        None => hits
+            .iter()
+            .find(|(_, a)| matches!(a, HitAction::ToggleMod(_)))
+            .map(|(_, a)| *a)
+            .unwrap_or(hits[0].1),
+        Some(cur_idx) => {
+            let rects: Vec<(i32, i32, i32, i32)> = hits.iter().map(|(r, _)| *r).collect();
+            let next_idx = spatial_next_focus(&rects, cur_idx, dir);
+            hits[next_idx].1
+        }
+    };
+
+    *PC_FOCUS.lock().unwrap() = Some(next_act);
+    if let HitAction::EyePreview(idx) = next_act {
+        show_preview_for_listing(hwnd, idx);
+    } else {
+        hide_preview_window();
+    }
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+unsafe fn execute_hit_action(hwnd: HWND, action: HitAction, from_gamepad: bool) -> LRESULT {
+
             let mut trigger_search = false;
             match action {
                 HitAction::Close => {
                     hide_preview_window();
+                    *PC_FOCUS.lock().unwrap() = None;
                     PC_VISIBLE.store(false, Ordering::SeqCst);
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
@@ -1690,16 +1968,25 @@ unsafe extern "system" fn pc_wnd_proc(
                         if let Some(ref mut st) = *guard {
                             match other {
                                 HitAction::ToggleDropdown(dd) => {
-                                    st.open_dd = if st.open_dd == dd {
-                                        OpenDropdown::None
-                                    } else {
-                                        dd
-                                    };
+                                    let opening = st.open_dd != dd;
+                                    st.open_dd = if opening { dd } else { OpenDropdown::None };
+                                    if from_gamepad && opening {
+                                        let first_item = match dd {
+                                            OpenDropdown::Currency => HitAction::PickCurrency(0),
+                                            OpenDropdown::Mode => HitAction::PickMode(0),
+                                            OpenDropdown::Indexed => HitAction::PickIndexed(0),
+                                            OpenDropdown::None => HitAction::ToggleDropdown(dd),
+                                        };
+                                        *PC_FOCUS.lock().unwrap() = Some(first_item);
+                                    }
                                 }
                                 HitAction::PickCurrency(i) => {
                                     if let Some(&c) = CurrencyFilter::ALL.get(i) {
                                         st.opts.currency = c;
                                         st.open_dd = OpenDropdown::None;
+                                        if from_gamepad {
+                                            *PC_FOCUS.lock().unwrap() = Some(HitAction::ToggleDropdown(OpenDropdown::Currency));
+                                        }
                                         trigger_search = true;
                                     }
                                 }
@@ -1707,6 +1994,9 @@ unsafe extern "system" fn pc_wnd_proc(
                                     if let Some(&m) = SearchMode::ALL.get(i) {
                                         st.opts.mode = m;
                                         st.open_dd = OpenDropdown::None;
+                                        if from_gamepad {
+                                            *PC_FOCUS.lock().unwrap() = Some(HitAction::ToggleDropdown(OpenDropdown::Mode));
+                                        }
                                         trigger_search = true;
                                     }
                                 }
@@ -1714,6 +2004,9 @@ unsafe extern "system" fn pc_wnd_proc(
                                     if let Some(&ix) = IndexedFilter::ALL.get(i) {
                                         st.opts.indexed = ix;
                                         st.open_dd = OpenDropdown::None;
+                                        if from_gamepad {
+                                            *PC_FOCUS.lock().unwrap() = Some(HitAction::ToggleDropdown(OpenDropdown::Indexed));
+                                        }
                                         trigger_search = true;
                                     }
                                 }
@@ -1834,7 +2127,32 @@ unsafe extern "system" fn pc_wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spatial_next_focus;
+
+    #[test]
+    fn test_spatial_next_focus_navigation() {
+        // Two rows of 3 controls each:
+        // Row 1: [0] (10,10,90,30), [1] (100,10,180,30), [2] (190,10,270,30)
+        // Row 2: [3] (10,50,90,70), [4] (100,50,180,70), [5] (190,50,270,70)
+        let rects = vec![
+            (10, 10, 90, 30),
+            (100, 10, 180, 30),
+            (190, 10, 270, 30),
+            (10, 50, 90, 70),
+            (100, 50, 180, 70),
+            (190, 50, 270, 70),
+        ];
+        // Right from [0] -> [1]
+        assert_eq!(spatial_next_focus(&rects, 0, 4), 1);
+        // Down from [1] -> [4]
+        assert_eq!(spatial_next_focus(&rects, 1, 2), 4);
+        // Left from [4] -> [3]
+        assert_eq!(spatial_next_focus(&rects, 4, 3), 3);
+        // Up from [5] -> [2]
+        assert_eq!(spatial_next_focus(&rects, 5, 1), 2);
     }
 }

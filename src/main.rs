@@ -501,11 +501,17 @@ fn main() {
             let mut pending_card_check_at: Option<Instant> = None;
             let mut prev_mods = capture::modifier_states();
             let mut prev_pad = capture::gamepad_buttons_mask();
+            let mut prev_nav = capture::gamepad_nav_mask();
+            let mut held_nav_dir: u8 = 0;
+            let mut held_nav_since = Instant::now();
+            let mut last_nav_repeat = Instant::now();
 
             loop {
                 let cur_mods = capture::modifier_states();
                 let cur_pad = capture::gamepad_buttons_mask();
                 let newly_pad = cur_pad & !prev_pad;
+                let cur_nav = capture::gamepad_nav_mask();
+                let newly_nav = cur_nav & !prev_nav;
 
                 if gui::capturing_slot().is_some() {
                     if newly_pad != 0 {
@@ -514,39 +520,80 @@ fn main() {
                         }
                     }
                 } else if !gui::is_editing_text() {
-                    if price_check_ui::is_price_check_visible() && (newly_pad & 0x2000) != 0 {
-                        price_check_ui::hide_price_check_popup();
-                    }
                     let hk = hotkeys_ref.lock().unwrap().clone();
-                    let check_binding = |spec: &str, flag: &Arc<AtomicBool>| {
-                        if let Some(mask) = config::parse_gamepad_button(spec) {
-                            if (newly_pad & mask) != 0 {
-                                flag.store(true, Ordering::Relaxed);
+                    if price_check_ui::is_price_check_visible() {
+                        let nav_dir = if (cur_nav & 0x0001) != 0 {
+                            1
+                        } else if (cur_nav & 0x0002) != 0 {
+                            2
+                        } else if (cur_nav & 0x0004) != 0 {
+                            3
+                        } else if (cur_nav & 0x0008) != 0 {
+                            4
+                        } else {
+                            0
+                        };
+                        if nav_dir != 0 {
+                            let new_edge = (newly_nav & 0x000F) != 0 || nav_dir != held_nav_dir;
+                            if new_edge {
+                                held_nav_dir = nav_dir;
+                                held_nav_since = Instant::now();
+                                last_nav_repeat = Instant::now();
+                                price_check_ui::navigate_price_check(nav_dir);
+                            } else if held_nav_since.elapsed() >= Duration::from_millis(320)
+                                && last_nav_repeat.elapsed() >= Duration::from_millis(110)
+                            {
+                                last_nav_repeat = Instant::now();
+                                price_check_ui::navigate_price_check(nav_dir);
                             }
-                            return;
+                        } else {
+                            held_nav_dir = 0;
                         }
-                        if let Some(parsed) = config::parse_hotkey(spec) {
-                            if parsed.modifiers == 0 && config::is_solo_modifier_vk(parsed.vk) {
-                                let fired = match parsed.vk {
-                                    0x11 => cur_mods.0 && !prev_mods.0 && !cur_mods.1 && !cur_mods.2,
-                                    0x12 => cur_mods.1 && !prev_mods.1 && !cur_mods.0 && !cur_mods.2,
-                                    0x10 => cur_mods.2 && !prev_mods.2 && !cur_mods.0 && !cur_mods.1,
-                                    _ => false,
-                                };
-                                if fired {
+                        if (newly_nav & 0x1000) != 0 {
+                            price_check_ui::activate_price_check_focus();
+                        }
+                        if (newly_nav & 0x2000) != 0 {
+                            price_check_ui::hide_price_check_popup();
+                        }
+                        // Allow re-triggering Price Check (e.g. L3) on another item while popup is open
+                        if let Some(mask) = config::parse_gamepad_button(&hk.price_check) {
+                            if (newly_pad & mask) != 0 {
+                                force_price_check.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    } else {
+                        held_nav_dir = 0;
+                        let check_binding = |spec: &str, flag: &Arc<AtomicBool>| {
+                            if let Some(mask) = config::parse_gamepad_button(spec) {
+                                if (newly_pad & mask) != 0 {
                                     flag.store(true, Ordering::Relaxed);
                                 }
+                                return;
                             }
-                        }
-                    };
-                    check_binding(&hk.scan, &force_scan);
-                    check_binding(&hk.refresh, &force_refresh);
-                    check_binding(&hk.update, &check_update);
-                    check_binding(&hk.price_check, &force_price_check);
+                            if let Some(parsed) = config::parse_hotkey(spec) {
+                                if parsed.modifiers == 0 && config::is_solo_modifier_vk(parsed.vk) {
+                                    let fired = match parsed.vk {
+                                        0x11 => cur_mods.0 && !prev_mods.0 && !cur_mods.1 && !cur_mods.2,
+                                        0x12 => cur_mods.1 && !prev_mods.1 && !cur_mods.0 && !cur_mods.2,
+                                        0x10 => cur_mods.2 && !prev_mods.2 && !cur_mods.0 && !cur_mods.1,
+                                        _ => false,
+                                    };
+                                    if fired {
+                                        flag.store(true, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        };
+                        check_binding(&hk.scan, &force_scan);
+                        check_binding(&hk.refresh, &force_refresh);
+                        check_binding(&hk.update, &check_update);
+                        check_binding(&hk.price_check, &force_price_check);
+                    }
                 }
 
                 prev_mods = cur_mods;
                 prev_pad = cur_pad;
+                prev_nav = cur_nav;
 
                 if pinned_until_click {
                     thread::sleep(Duration::from_millis(30));
