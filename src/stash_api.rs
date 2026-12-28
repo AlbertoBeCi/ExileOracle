@@ -926,7 +926,9 @@ where
             ("weapon", "Armas"),
             ("jewel", "Joyas"),
             ("flask", "Frascos"),
-            ("map", "Mapas/Tablets"),
+            ("map.fragment", "Fragmentos"),
+            ("map.breachstone", "Breachstones"),
+            ("map.bosskey", "Pinnacle Keys"),
         ];
         for &(cat_id, cat_label) in CATS {
             if seen_ids.len() >= total_all {
