@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod capture;
+mod charts;
 mod config;
 mod currency_tab;
 mod gui;
@@ -11,6 +12,7 @@ mod prices;
 mod rumours;
 mod runeshape_items;
 mod stash_api;
+mod stash_history;
 mod temple_guide;
 mod temple_solver;
 mod temple_vision;
@@ -267,14 +269,20 @@ fn main() {
         cfg.hotkey_scan
     ));
 
+    let init_history = stash_history::load_history();
+    let init_stash_count = shared_db.read().map(|d| d.cache.stash_items.len()).unwrap_or(0);
     let gui_state = Arc::new(Mutex::new(GuiState {
         league: init_league,
         item_count: init_count,
+        stash_item_count: init_stash_count,
         rates_text: init_rates,
         last_updated: init_updated_full,
         status_text: format!("Listo — pulsa {} para escanear", cfg.hotkey_scan),
         status_kind: StatusKind::Ready,
         last_rows: Vec::new(),
+        last_stash: None,
+        stash_history: init_history,
+        stash_breakdown: Vec::new(),
         logs: init_logs,
     }));
 
@@ -364,6 +372,7 @@ fn main() {
                         if let Ok(mut gst) = gui_ref.lock() {
                             gst.league = league.clone();
                             gst.item_count = count;
+                            gst.stash_item_count = stash_count;
                             gst.rates_text = rates_text;
                             gst.last_updated = updated_full.clone();
                             gst.status_kind = StatusKind::Ready;
@@ -611,6 +620,7 @@ fn main() {
                             }
                             if let Ok(mut gst) = gui_ref.lock() {
                                 gst.item_count = count;
+                                gst.stash_item_count = stash_count;
                                 gst.rates_text = rates_text;
                                 gst.last_updated = updated_full;
                                 gst.push_log(format!("Catálogo alijo listo ({stash_count} ítems)"));
@@ -705,6 +715,11 @@ fn main() {
                                 ));
                             }
                             let n_items = val.items.len();
+                            let breakdown = {
+                                let db_guard = db_ref.read().unwrap();
+                                stash_history::compute_category_breakdown(&val, &db_guard)
+                            };
+                            let val_for_gui = val.clone();
                             pinned_until_click = true;
                             pinned_is_temple = false;
                             pinned_at = Instant::now();
@@ -719,6 +734,9 @@ fn main() {
                             notify_overlay_update();
 
                             if let Ok(mut gst) = gui_ref.lock() {
+                                stash_history::record_snapshot(&mut gst.stash_history, &val_for_gui);
+                                gst.last_stash = Some(val_for_gui);
+                                gst.stash_breakdown = breakdown;
                                 gst.last_rows = summary_rows;
                                 gst.status_kind = StatusKind::Ready;
                                 gst.status_text = format!("Alijo: {tot_fmt} ({n_items} ítems)");

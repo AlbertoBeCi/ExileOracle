@@ -1,5 +1,9 @@
+use crate::charts::{render_area_chart_bgra, render_donut_chart_bgra};
 use crate::config::{format_hotkey, Config};
 use crate::overlay::HotkeyBindings;
+use crate::prices::format_div_ex_cha;
+use crate::stash_api::StashValuation;
+use crate::stash_history::{latest_delta, CategorySlice, StashSnapshot};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,11 +12,12 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL,
-    FW_SEMIBOLD, HDC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,39 +33,53 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 
-const WIN_W: i32 = 656;
-const WIN_H: i32 = 582;
-const LIST_VISIBLE: usize = 5;
+const WIN_W: i32 = 1040;
+const WIN_H: i32 = 696;
+const SIDEBAR_W: i32 = 192;
+const TABLE_VISIBLE: usize = 9;
+const GUIDE_VISIBLE: usize = 8;
 
-// PoE 2 obsidian / aged bronze / gold / Vaal cyan palette
-const C_BG: (u8, u8, u8) = (16, 17, 20);
-const C_SURFACE: (u8, u8, u8) = (24, 26, 31);
-const C_SUNKEN: (u8, u8, u8) = (18, 20, 24);
-const C_BORDER: (u8, u8, u8) = (59, 52, 41);
-const C_BORDER_SUBTLE: (u8, u8, u8) = (44, 42, 38);
-const C_GOLD: (u8, u8, u8) = (226, 184, 94);
-const C_GOLD_BRIGHT: (u8, u8, u8) = (250, 224, 148);
-const C_GOLD_DIM: (u8, u8, u8) = (158, 128, 72);
-const C_GOLD_FILL: (u8, u8, u8) = (54, 44, 22);
-const C_CYAN: (u8, u8, u8) = (90, 200, 232);
-const C_CYAN_BRIGHT: (u8, u8, u8) = (160, 234, 255);
-const C_CYAN_FILL: (u8, u8, u8) = (18, 44, 56);
-const C_JADE: (u8, u8, u8) = (108, 212, 154);
-const C_JADE_BRIGHT: (u8, u8, u8) = (168, 236, 196);
-const C_JADE_FILL: (u8, u8, u8) = (20, 48, 34);
-const C_TEXT: (u8, u8, u8) = (234, 230, 221);
-const C_TEXT_SOFT: (u8, u8, u8) = (196, 191, 180);
-const C_TEXT_MUTED: (u8, u8, u8) = (155, 150, 140);
-const C_TEXT_FAINT: (u8, u8, u8) = (118, 114, 106);
-const C_GREEN: (u8, u8, u8) = (120, 214, 150);
-const C_RED: (u8, u8, u8) = (235, 110, 110);
+// Warm obsidian / aged bronze / PoE 2 gold palette
+const C_BG: (u8, u8, u8) = (13, 13, 12);
+const C_SIDEBAR: (u8, u8, u8) = (19, 18, 16);
+const C_CARD: (u8, u8, u8) = (22, 21, 19);
+const C_ROW_ALT: (u8, u8, u8) = (27, 25, 22);
+const C_ROW_HOV: (u8, u8, u8) = (34, 31, 26);
+const C_INPUT: (u8, u8, u8) = (15, 14, 13);
+const C_BORDER: (u8, u8, u8) = (54, 48, 39);
+const C_BORDER_SUBTLE: (u8, u8, u8) = (38, 35, 30);
+const C_GOLD: (u8, u8, u8) = (212, 174, 96);
+const C_GOLD_BRIGHT: (u8, u8, u8) = (246, 222, 152);
+const C_GOLD_FILL: (u8, u8, u8) = (44, 37, 22);
+const C_CYAN: (u8, u8, u8) = (90, 196, 228);
+const C_CYAN_BRIGHT: (u8, u8, u8) = (160, 232, 252);
+const C_CYAN_FILL: (u8, u8, u8) = (18, 42, 52);
+const C_JADE: (u8, u8, u8) = (112, 198, 144);
+const C_JADE_BRIGHT: (u8, u8, u8) = (166, 230, 190);
+const C_JADE_FILL: (u8, u8, u8) = (20, 44, 31);
+const C_TEXT: (u8, u8, u8) = (232, 228, 218);
+const C_TEXT_SOFT: (u8, u8, u8) = (188, 182, 170);
+const C_TEXT_MUTED: (u8, u8, u8) = (142, 136, 126);
+const C_TEXT_FAINT: (u8, u8, u8) = (104, 100, 92);
+const C_GREEN: (u8, u8, u8) = (116, 206, 142);
+const C_RED: (u8, u8, u8) = (228, 108, 104);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveTab {
-    Main,
+enum ActiveView {
+    Home,
+    Stash,
+    Runes,
+    Temple,
     Rumours,
-    TempleGuide,
-    Hotkeys,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortCol {
+    ValueDesc,
+    ValueAsc,
+    QtyDesc,
+    NameAsc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,17 +93,21 @@ pub enum StatusKind {
 pub struct GuiState {
     pub league: String,
     pub item_count: usize,
+    pub stash_item_count: usize,
     pub rates_text: String,
     pub last_updated: String,
     pub status_text: String,
     pub status_kind: StatusKind,
     pub last_rows: Vec<String>,
+    pub last_stash: Option<StashValuation>,
+    pub stash_history: Vec<StashSnapshot>,
+    pub stash_breakdown: Vec<CategorySlice>,
     pub logs: VecDeque<String>,
 }
 
 impl GuiState {
     pub fn push_log(&mut self, msg: impl Into<String>) {
-        if self.logs.len() >= 12 {
+        if self.logs.len() >= 14 {
             self.logs.pop_front();
         }
         self.logs.push_back(msg.into());
@@ -103,49 +126,51 @@ pub struct GuiShared {
 
 static GUI_SHARED: Mutex<Option<GuiShared>> = Mutex::new(None);
 static GUI_HWND: Mutex<Option<isize>> = Mutex::new(None);
-static HOVER_BTN: Mutex<Option<usize>> = Mutex::new(None);
-static ACTIVE_TAB: Mutex<ActiveTab> = Mutex::new(ActiveTab::Main);
+static HOVER_ID: Mutex<Option<usize>> = Mutex::new(None);
+static ACTIVE_VIEW: Mutex<ActiveView> = Mutex::new(ActiveView::Stash);
 static LIST_SCROLL: Mutex<usize> = Mutex::new(0);
 static MAIN_SCROLL: Mutex<usize> = Mutex::new(0);
+static SORT_COL: Mutex<SortCol> = Mutex::new(SortCol::ValueDesc);
+static SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
-
-const MAIN_VISIBLE_SCROLL: usize = 9;
+static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
+// 0 = account_name, 1 = stash_tab_name, 2 = stash search box
+static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
 
 pub fn reset_main_scroll() {
     *MAIN_SCROLL.lock().unwrap() = 0;
 }
-static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
-static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None); // 0 = account_name, 1 = stash_tab_name
 
-// Header mechanic switch: Runas | Templo | Alijo (aligned flush to x=620)
-const MODE_RUNAS_RECT: (i32, i32, i32, i32) = (374, 20, 452, 46);
-const MODE_TEMPLO_RECT: (i32, i32, i32, i32) = (456, 20, 534, 46);
-const MODE_ALIJO_RECT: (i32, i32, i32, i32) = (538, 20, 616, 46);
-
-// Action bar: 1 primary CTA + 2 quiet utility buttons (aligned flush to x=20..620)
-const ACTION_RECTS: [(i32, i32, i32, i32); 3] = [
-    (20, 134, 248, 174),  // 0: Primary Escanear
-    (260, 134, 434, 174), // 1: Precios
-    (446, 134, 620, 174), // 2: Actualizar
+// Sidebar navigation rects (hit IDs 100..=105)
+const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
+    (100, ActiveView::Home, "Inicio", (10, 86, 182, 124)),
+    (101, ActiveView::Stash, "Alijo", (10, 130, 182, 168)),
+    (102, ActiveView::Runes, "Runas", (10, 174, 182, 212)),
+    (103, ActiveView::Temple, "Templo", (10, 218, 182, 256)),
+    (104, ActiveView::Rumours, "Rumores", (10, 262, 182, 300)),
+    (105, ActiveView::Settings, "Ajustes", (10, 584, 182, 622)),
 ];
 
-// Underline navigation tabs
-const TAB_RECTS: [(i32, i32, i32, i32); 4] = [
-    (20, 190, 108, 222),  // 3: Resumen
-    (116, 190, 204, 222), // 4: Rumores
-    (212, 190, 290, 222), // 5: Templo
-    (298, 190, 382, 222), // 6: Ajustes
-];
+// Top-right action buttons (inside content area, relative to client width)
+const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (636, 16, 804, 50); // ID 0
+const BTN_REFRESH: (i32, i32, i32, i32) = (814, 16, 912, 50); // ID 1
+const BTN_UPDATE: (i32, i32, i32, i32) = (922, 16, 1008, 50); // ID 2
 
-// Ajustes tab buttons & text fields
+// Stash view interactive rects
+const SEARCH_RECT: (i32, i32, i32, i32) = (228, 302, 540, 334); // ID 42
+const SORT_NAME_RECT: (i32, i32, i32, i32) = (228, 344, 530, 368); // ID 50
+const SORT_QTY_RECT: (i32, i32, i32, i32) = (640, 344, 710, 368); // ID 51
+const SORT_VAL_RECT: (i32, i32, i32, i32) = (812, 344, 992, 368); // ID 52
+
+// Settings view interactive rects
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
-    (406, 268, 594, 298),
-    (406, 306, 594, 336),
-    (406, 344, 594, 374),
-];
-const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (186, 398, 460, 428);
-const FIELD_TAB_RECT: (i32, i32, i32, i32) = (186, 436, 460, 466);
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (470, 436, 594, 466);
+    (612, 148, 804, 182),
+    (612, 194, 804, 228),
+    (612, 240, 804, 274),
+]; // IDs 10..=12
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 240, 968, 274); // ID 20
+const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 348, 720, 382); // ID 40
+const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 396, 720, 430); // ID 41
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -172,6 +197,18 @@ unsafe fn draw_round_box(
     let _ = DeleteObject(pen);
 }
 
+unsafe fn fill_rect_rgb(hdc: HDC, l: i32, t: i32, r: i32, b: i32, fill: (u8, u8, u8)) {
+    let br = CreateSolidBrush(rgb(fill));
+    let rc = RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    FillRect(hdc, &rc, br);
+    let _ = DeleteObject(br);
+}
+
 unsafe fn draw_hline(hdc: HDC, x0: i32, x1: i32, y: i32, color: (u8, u8, u8), width: i32) {
     let pen = CreatePen(PS_SOLID, width, rgb(color));
     let op = SelectObject(hdc, pen);
@@ -179,6 +216,115 @@ unsafe fn draw_hline(hdc: HDC, x0: i32, x1: i32, y: i32, color: (u8, u8, u8), wi
     let _ = LineTo(hdc, x1, y);
     SelectObject(hdc, op);
     let _ = DeleteObject(pen);
+}
+
+unsafe fn draw_vline(hdc: HDC, x: i32, y0: i32, y1: i32, color: (u8, u8, u8), width: i32) {
+    let pen = CreatePen(PS_SOLID, width, rgb(color));
+    let op = SelectObject(hdc, pen);
+    let _ = MoveToEx(hdc, x, y0, None);
+    let _ = LineTo(hdc, x, y1);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(pen);
+}
+
+unsafe fn blit_bgra(hdc: HDC, dst_x: i32, dst_y: i32, w: i32, h: i32, bgra: &[u8]) {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _ = StretchDIBits(
+        hdc,
+        dst_x,
+        dst_y,
+        w,
+        h,
+        0,
+        0,
+        w,
+        h,
+        Some(bgra.as_ptr() as *const _),
+        &bmi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+}
+
+unsafe fn draw_nav_icon(
+    hdc: HDC,
+    view: ActiveView,
+    cx: i32,
+    cy: i32,
+    color: (u8, u8, u8),
+    cutout_bg: (u8, u8, u8),
+) {
+    let pen = CreatePen(PS_SOLID, 1, rgb(color));
+    let br = CreateSolidBrush(rgb(color));
+    let op = SelectObject(hdc, pen);
+    let ob = SelectObject(hdc, br);
+    match view {
+        ActiveView::Home => {
+            // Simple roof + base
+            let _ = MoveToEx(hdc, cx - 6, cy, None);
+            let _ = LineTo(hdc, cx, cy - 6);
+            let _ = LineTo(hdc, cx + 6, cy);
+            let _ = MoveToEx(hdc, cx - 4, cy, None);
+            let _ = LineTo(hdc, cx - 4, cy + 5);
+            let _ = LineTo(hdc, cx + 4, cy + 5);
+            let _ = LineTo(hdc, cx + 4, cy);
+        }
+        ActiveView::Stash => {
+            // Chest box
+            let _ = RoundRect(hdc, cx - 6, cy - 4, cx + 6, cy + 5, 3, 3);
+            fill_rect_rgb(hdc, cx - 4, cy - 2, cx + 4, cy + 3, cutout_bg);
+            let _ = MoveToEx(hdc, cx - 6, cy, None);
+            let _ = LineTo(hdc, cx + 6, cy);
+        }
+        ActiveView::Runes => {
+            // Diamond rune
+            let _ = MoveToEx(hdc, cx, cy - 6, None);
+            let _ = LineTo(hdc, cx + 5, cy);
+            let _ = LineTo(hdc, cx, cy + 6);
+            let _ = LineTo(hdc, cx - 5, cy);
+            let _ = LineTo(hdc, cx, cy - 6);
+        }
+        ActiveView::Temple => {
+            // Stepped pyramid
+            let _ = MoveToEx(hdc, cx - 6, cy + 5, None);
+            let _ = LineTo(hdc, cx + 6, cy + 5);
+            let _ = MoveToEx(hdc, cx - 4, cy + 1, None);
+            let _ = LineTo(hdc, cx + 4, cy + 1);
+            let _ = MoveToEx(hdc, cx - 2, cy - 3, None);
+            let _ = LineTo(hdc, cx + 2, cy - 3);
+        }
+        ActiveView::Rumours => {
+            // List lines
+            for dy in [-4, 0, 4] {
+                let _ = MoveToEx(hdc, cx - 5, cy + dy, None);
+                let _ = LineTo(hdc, cx + 5, cy + dy);
+            }
+        }
+        ActiveView::Settings => {
+            // Minimal ring gear dot
+            let _ = Ellipse(hdc, cx - 5, cy - 5, cx + 5, cy + 5);
+            let inner = CreateSolidBrush(rgb(cutout_bg));
+            let old_i = SelectObject(hdc, inner);
+            let _ = Ellipse(hdc, cx - 2, cy - 2, cx + 2, cy + 2);
+            SelectObject(hdc, old_i);
+            let _ = DeleteObject(inner);
+        }
+    }
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(pen);
+    let _ = DeleteObject(br);
 }
 
 pub fn notify_gui_update() {
@@ -209,6 +355,18 @@ pub fn set_status_and_log(
 }
 
 pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
+    // Sync initial view to persisted scan_mode
+    let init_mode = shared
+        .config
+        .lock()
+        .map(|c| c.scan_mode.clone())
+        .unwrap_or_else(|_| "stash".to_string());
+    *ACTIVE_VIEW.lock().unwrap() = match init_mode.as_str() {
+        "temple" => ActiveView::Temple,
+        "expedition" => ActiveView::Runes,
+        _ => ActiveView::Stash,
+    };
+
     {
         let mut guard = GUI_SHARED.lock().unwrap();
         *guard = Some(shared);
@@ -217,7 +375,6 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let class_name = w!("RunePolleDashboardClass");
-
         let icon: HICON = LoadIconW(hinstance, PCWSTR(1 as *const u16)).unwrap_or_default();
 
         let wc = WNDCLASSEXW {
@@ -240,8 +397,8 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
             class_name,
             PCWSTR(title_wide.as_ptr()),
             style,
-            140,
-            120,
+            80,
+            60,
             WIN_W,
             WIN_H,
             None,
@@ -262,7 +419,6 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
         *GUI_HWND.lock().unwrap() = Some(hwnd.0 as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
-
     Ok(())
 }
 
@@ -270,41 +426,55 @@ fn in_rect(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
     x >= r.0 && x <= r.2 && y >= r.1 && y <= r.3
 }
 
-fn hit_button(x: i32, y: i32) -> Option<usize> {
-    if in_rect(x, y, MODE_RUNAS_RECT) {
-        return Some(30);
-    }
-    if in_rect(x, y, MODE_TEMPLO_RECT) {
-        return Some(31);
-    }
-    if in_rect(x, y, MODE_ALIJO_RECT) {
-        return Some(32);
-    }
-    for (idx, &r) in ACTION_RECTS.iter().enumerate() {
+fn hit_test(x: i32, y: i32) -> Option<usize> {
+    for &(id, _, _, r) in NAV_ITEMS {
         if in_rect(x, y, r) {
-            return Some(idx);
+            return Some(id);
         }
     }
-    for (idx, &r) in TAB_RECTS.iter().enumerate() {
-        if in_rect(x, y, r) {
-            return Some(3 + idx);
-        }
+    if in_rect(x, y, BTN_PRIMARY_SCAN) {
+        return Some(0);
     }
-    if *ACTIVE_TAB.lock().unwrap() == ActiveTab::Hotkeys {
-        for (idx, &r) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
-            if in_rect(x, y, r) {
-                return Some(10 + idx);
+    if in_rect(x, y, BTN_REFRESH) {
+        return Some(1);
+    }
+    if in_rect(x, y, BTN_UPDATE) {
+        return Some(2);
+    }
+
+    let view = *ACTIVE_VIEW.lock().unwrap();
+    match view {
+        ActiveView::Stash => {
+            if in_rect(x, y, SEARCH_RECT) {
+                return Some(42);
+            }
+            if in_rect(x, y, SORT_NAME_RECT) {
+                return Some(50);
+            }
+            if in_rect(x, y, SORT_QTY_RECT) {
+                return Some(51);
+            }
+            if in_rect(x, y, SORT_VAL_RECT) {
+                return Some(52);
             }
         }
-        if in_rect(x, y, FIELD_ACCOUNT_RECT) {
-            return Some(40);
+        ActiveView::Settings => {
+            for (idx, &r) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
+                if in_rect(x, y, r) {
+                    return Some(10 + idx);
+                }
+            }
+            if in_rect(x, y, HOTKEY_RESET_RECT) {
+                return Some(20);
+            }
+            if in_rect(x, y, FIELD_ACCOUNT_RECT) {
+                return Some(40);
+            }
+            if in_rect(x, y, FIELD_TAB_RECT) {
+                return Some(41);
+            }
         }
-        if in_rect(x, y, FIELD_TAB_RECT) {
-            return Some(41);
-        }
-        if in_rect(x, y, HOTKEY_RESET_RECT) {
-            return Some(20);
-        }
+        _ => {}
     }
     None
 }
@@ -338,6 +508,13 @@ fn mutate_active_field<F: FnOnce(&mut String)>(f: F) {
     let Some(field) = *EDITING_FIELD.lock().unwrap() else {
         return;
     };
+    if field == 2 {
+        let mut q = SEARCH_QUERY.lock().unwrap();
+        f(&mut q);
+        *MAIN_SCROLL.lock().unwrap() = 0;
+        notify_gui_update();
+        return;
+    }
     if let Ok(guard) = GUI_SHARED.lock() {
         if let Some(shared) = guard.as_ref() {
             let mut cfg = shared.config.lock().unwrap();
@@ -395,9 +572,9 @@ pub fn complete_external_capture(name: String) {
 
 fn normalize_modifier_vk(vk: u32) -> Option<u32> {
     match vk {
-        0xA2 | 0xA3 | 0x11 => Some(0x11), // Ctrl
-        0xA4 | 0xA5 | 0x12 => Some(0x12), // Alt
-        0xA0 | 0xA1 | 0x10 => Some(0x10), // Shift
+        0xA2 | 0xA3 | 0x11 => Some(0x11),
+        0xA4 | 0xA5 | 0x12 => Some(0x12),
+        0xA0 | 0xA1 | 0x10 => Some(0x10),
         _ => None,
     }
 }
@@ -415,9 +592,7 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
             1 => [&hk.scan, &hk.update],
             _ => [&hk.scan, &hk.refresh],
         };
-        others
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(&key_name))
+        others.iter().any(|k| k.eq_ignore_ascii_case(&key_name))
     };
 
     if duplicate {
@@ -451,7 +626,7 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
     crate::overlay::notify_reload_hotkeys();
 
     let action = match slot {
-        0 => "Escanear",
+        0 => "Escanear / valorar",
         1 => "Precios",
         _ => "Actualizar",
     };
@@ -461,6 +636,22 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         format!("{action} asignado a {key_name}"),
         Some(format!("Tecla {action} asignada a {key_name}")),
     );
+}
+
+fn switch_scan_mode(shared: &GuiShared, new_mode: &str) {
+    let changed = {
+        let mut cfg = shared.config.lock().unwrap();
+        if cfg.scan_mode != new_mode {
+            cfg.scan_mode = new_mode.to_string();
+            let _ = cfg.save();
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        crate::overlay::clear_overlay();
+    }
 }
 
 unsafe extern "system" fn gui_wnd_proc(
@@ -476,7 +667,7 @@ unsafe extern "system" fn gui_wnd_proc(
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_SETCURSOR => {
-            if let Ok(hover) = HOVER_BTN.lock() {
+            if let Ok(hover) = HOVER_ID.lock() {
                 if hover.is_some() {
                     if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
                         SetCursor(hand);
@@ -489,9 +680,9 @@ unsafe extern "system" fn gui_wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let new_hover = hit_button(x, y);
+            let new_hover = hit_test(x, y);
             let changed = {
-                let mut h = HOVER_BTN.lock().unwrap();
+                let mut h = HOVER_ID.lock().unwrap();
                 let c = *h != new_hover;
                 *h = new_hover;
                 c
@@ -504,10 +695,10 @@ unsafe extern "system" fn gui_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some(idx) = hit_button(x, y) {
+            if let Some(id) = hit_test(x, y) {
                 if let Ok(guard) = GUI_SHARED.lock() {
                     if let Some(shared) = guard.as_ref() {
-                        match idx {
+                        match id {
                             0 => {
                                 cancel_capture_if_active();
                                 shared.force_scan_flag.store(true, Ordering::Relaxed);
@@ -520,38 +711,9 @@ unsafe extern "system" fn gui_wnd_proc(
                                 cancel_capture_if_active();
                                 shared.check_update_flag.store(true, Ordering::Relaxed);
                             }
-                            3 => {
-                                cancel_capture_if_active();
-                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Main;
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
-                            4 => {
-                                cancel_capture_if_active();
-                                *LIST_SCROLL.lock().unwrap() = 0;
-                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Rumours;
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
-                            5 => {
-                                cancel_capture_if_active();
-                                *LIST_SCROLL.lock().unwrap() = 0;
-                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::TempleGuide;
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
-                            6 => {
-                                cancel_capture_if_active();
-                                *ACTIVE_TAB.lock().unwrap() = ActiveTab::Hotkeys;
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
                             10..=12 => {
-                                *EDITING_FIELD.lock().unwrap() = None;
-                                let slot = idx - 10;
-                                *CAPTURING_SLOT.lock().unwrap() = Some(slot);
-                                crate::overlay::notify_suspend_hotkeys();
-                                let _ = InvalidateRect(hwnd, None, false);
-                            }
-                            40 | 41 => {
                                 cancel_capture_if_active();
-                                *EDITING_FIELD.lock().unwrap() = Some(idx - 40);
+                                *CAPTURING_SLOT.lock().unwrap() = Some(id - 10);
                                 crate::overlay::notify_suspend_hotkeys();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -578,30 +740,48 @@ unsafe extern "system" fn gui_wnd_proc(
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
-                            30 | 31 | 32 => {
+                            40..=42 => {
                                 cancel_capture_if_active();
-                                let new_mode = match idx {
-                                    31 => "temple",
-                                    32 => "stash",
-                                    _ => "expedition",
+                                *EDITING_FIELD.lock().unwrap() = Some(id - 40);
+                                crate::overlay::notify_suspend_hotkeys();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            50 => {
+                                *SORT_COL.lock().unwrap() = SortCol::NameAsc;
+                                *MAIN_SCROLL.lock().unwrap() = 0;
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            51 => {
+                                *SORT_COL.lock().unwrap() = SortCol::QtyDesc;
+                                *MAIN_SCROLL.lock().unwrap() = 0;
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            52 => {
+                                let mut s = SORT_COL.lock().unwrap();
+                                *s = if *s == SortCol::ValueDesc {
+                                    SortCol::ValueAsc
+                                } else {
+                                    SortCol::ValueDesc
                                 };
-                                {
-                                    let mut cfg = shared.config.lock().unwrap();
-                                    cfg.scan_mode = new_mode.to_string();
-                                    let _ = cfg.save();
+                                *MAIN_SCROLL.lock().unwrap() = 0;
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            100..=105 => {
+                                cancel_capture_if_active();
+                                let next_view = NAV_ITEMS
+                                    .iter()
+                                    .find(|n| n.0 == id)
+                                    .map(|n| n.1)
+                                    .unwrap_or(ActiveView::Home);
+                                *ACTIVE_VIEW.lock().unwrap() = next_view;
+                                *LIST_SCROLL.lock().unwrap() = 0;
+                                match next_view {
+                                    ActiveView::Stash => switch_scan_mode(shared, "stash"),
+                                    ActiveView::Runes => switch_scan_mode(shared, "expedition"),
+                                    ActiveView::Temple => switch_scan_mode(shared, "temple"),
+                                    _ => {}
                                 }
-                                crate::overlay::clear_overlay();
-                                let (label, msg) = match idx {
-                                    31 => ("Modo Templo Vaal activo", "Cambiado a modo Templo Vaal"),
-                                    32 => ("Modo Alijo público activo", "Cambiado a modo Alijo (Trade 2)"),
-                                    _ => ("Modo Runas activo", "Cambiado a modo Runas"),
-                                };
-                                set_status_and_log(
-                                    &shared.state,
-                                    StatusKind::Ready,
-                                    label,
-                                    Some(msg.to_string()),
-                                );
+                                let _ = InvalidateRect(hwnd, None, false);
                             }
                             _ => {}
                         }
@@ -627,7 +807,6 @@ unsafe extern "system" fn gui_wnd_proc(
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 } else if code == 22 {
-                    // Ctrl+V paste
                     if let Some(clip) = read_clipboard_text() {
                         let clean: String = clip
                             .chars()
@@ -676,7 +855,6 @@ unsafe extern "system" fn gui_wnd_proc(
                 let ctrl = (GetKeyState(0x11) as u16) & 0x8000 != 0;
                 let alt = (GetKeyState(0x12) as u16) & 0x8000 != 0;
                 let shift = (GetKeyState(0x10) as u16) & 0x8000 != 0;
-
                 if let Some(name) = format_hotkey(ctrl, alt, shift, vk) {
                     *CAPTURING_SLOT.lock().unwrap() = None;
                     if name.eq_ignore_ascii_case("Ctrl+Shift+Q") {
@@ -685,7 +863,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Error,
-                                    "Ctrl+Shift+Q está reservado para salir. Elige otra tecla.",
+                                    "Ctrl+Shift+Q está reservado para salir.",
                                     None,
                                 );
                             }
@@ -704,8 +882,7 @@ unsafe extern "system" fn gui_wnd_proc(
             let slot_opt = *CAPTURING_SLOT.lock().unwrap();
             if let Some(slot) = slot_opt {
                 if let Some(mod_vk) = normalize_modifier_vk(wparam.0 as u32) {
-                    let pending = *PENDING_MOD_VK.lock().unwrap();
-                    if pending == Some(mod_vk) {
+                    if *PENDING_MOD_VK.lock().unwrap() == Some(mod_vk) {
                         *PENDING_MOD_VK.lock().unwrap() = None;
                         *CAPTURING_SLOT.lock().unwrap() = None;
                         let name = match mod_vk {
@@ -722,55 +899,43 @@ unsafe extern "system" fn gui_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
-            let tab = *ACTIVE_TAB.lock().unwrap();
+            let view = *ACTIVE_VIEW.lock().unwrap();
             let delta = ((wparam.0 >> 16) as u16) as i16;
-            if tab == ActiveTab::Rumours || tab == ActiveTab::TempleGuide {
-                let total = if tab == ActiveTab::Rumours {
-                    crate::rumours::EXPEDITION_RUMOURS.len()
-                } else {
-                    crate::temple_guide::TEMPLE_GUIDE.len()
-                };
-                let max_scroll = total.saturating_sub(LIST_VISIBLE);
-                let mut sc = LIST_SCROLL.lock().unwrap();
-                if delta < 0 {
-                    *sc = (*sc + 2).min(max_scroll);
-                } else if delta > 0 {
-                    *sc = sc.saturating_sub(2);
-                }
-                let _ = InvalidateRect(hwnd, None, false);
-            } else if tab == ActiveTab::Main {
-                let row_count = GUI_SHARED
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().and_then(|s| s.state.lock().ok().map(|st| st.last_rows.len())))
-                    .unwrap_or(0);
-                let list_len = row_count.saturating_sub(
-                    GUI_SHARED
-                        .lock()
-                        .ok()
-                        .and_then(|g| {
-                            g.as_ref().and_then(|s| {
-                                s.state.lock().ok().map(|st| {
-                                    usize::from(
-                                        st.last_rows
-                                            .first()
-                                            .is_some_and(|l| l.starts_with("Total (")),
-                                    )
-                                })
-                            })
-                        })
-                        .unwrap_or(0),
-                );
-                if list_len > MAIN_VISIBLE_SCROLL {
-                    let max_scroll = list_len.saturating_sub(MAIN_VISIBLE_SCROLL);
-                    let mut sc = MAIN_SCROLL.lock().unwrap();
-                    if delta < 0 {
-                        *sc = (*sc + 2).min(max_scroll);
-                    } else if delta > 0 {
-                        *sc = sc.saturating_sub(2);
-                    }
+            match view {
+                ActiveView::Rumours => {
+                    let max_s = crate::rumours::EXPEDITION_RUMOURS
+                        .len()
+                        .saturating_sub(GUIDE_VISIBLE);
+                    let mut sc = LIST_SCROLL.lock().unwrap();
+                    *sc = if delta < 0 {
+                        (*sc + 2).min(max_s)
+                    } else {
+                        sc.saturating_sub(2)
+                    };
                     let _ = InvalidateRect(hwnd, None, false);
                 }
+                ActiveView::Temple => {
+                    let max_s = crate::temple_guide::TEMPLE_GUIDE
+                        .len()
+                        .saturating_sub(GUIDE_VISIBLE);
+                    let mut sc = LIST_SCROLL.lock().unwrap();
+                    *sc = if delta < 0 {
+                        (*sc + 2).min(max_s)
+                    } else {
+                        sc.saturating_sub(2)
+                    };
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                ActiveView::Stash => {
+                    let mut sc = MAIN_SCROLL.lock().unwrap();
+                    *sc = if delta < 0 {
+                        sc.saturating_add(2)
+                    } else {
+                        sc.saturating_sub(2)
+                    };
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -789,34 +954,19 @@ unsafe extern "system" fn gui_wnd_proc(
 unsafe fn draw_text_centered(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
     let mut rect = RECT { left: l, top: t, right: r, bottom: b };
     let mut wide: Vec<u16> = text.encode_utf16().collect();
-    DrawTextW(
-        hdc,
-        &mut wide,
-        &mut rect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-    );
+    DrawTextW(hdc, &mut wide, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 unsafe fn draw_text_right(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
     let mut rect = RECT { left: l, top: t, right: r, bottom: b };
     let mut wide: Vec<u16> = text.encode_utf16().collect();
-    DrawTextW(
-        hdc,
-        &mut wide,
-        &mut rect,
-        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-    );
+    DrawTextW(hdc, &mut wide, &mut rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 unsafe fn draw_text_line(hdc: HDC, text: &str, l: i32, t: i32, r: i32, b: i32) {
     let mut rect = RECT { left: l, top: t, right: r, bottom: b };
     let mut wide: Vec<u16> = text.encode_utf16().collect();
-    DrawTextW(
-        hdc,
-        &mut wide,
-        &mut rect,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-    );
+    DrawTextW(hdc, &mut wide, &mut rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 unsafe fn draw_scrollbar(
@@ -833,17 +983,17 @@ unsafe fn draw_scrollbar(
         return;
     }
     let track_h = (bottom - top).max(1);
-    draw_round_box(hdc, x, top, x + 6, bottom, 4, (28, 30, 36), (38, 40, 46));
+    draw_round_box(hdc, x, top, x + 6, bottom, 4, (28, 27, 24), (40, 38, 34));
     let thumb_h = ((track_h as f32) * (visible as f32 / total as f32))
         .round()
-        .max(24.0) as i32;
+        .max(26.0) as i32;
     let max_scroll = (total - visible).max(1) as f32;
     let ratio = (scroll as f32 / max_scroll).clamp(0.0, 1.0);
     let thumb_y = top + ((track_h - thumb_h) as f32 * ratio).round() as i32;
     draw_round_box(hdc, x, thumb_y, x + 6, thumb_y + thumb_h, 4, accent, accent);
 }
 
-unsafe fn make_font(height: i32, weight: i32, face: PCWSTR) -> windows::Win32::Graphics::Gdi::HFONT {
+unsafe fn make_font(height: i32, weight: i32, face: PCWSTR) -> HFONT {
     CreateFontW(
         height,
         0,
@@ -875,645 +1025,740 @@ unsafe fn paint_gui(hwnd: HWND) {
     let hbm = CreateCompatibleBitmap(hdc_screen, cw, ch);
     let old_bm = SelectObject(hdc, hbm);
 
-    // Base obsidian background
-    let bg = CreateSolidBrush(rgb(C_BG));
-    FillRect(hdc, &client, bg);
-    let _ = DeleteObject(bg);
+    // Base warm obsidian canvas
+    fill_rect_rgb(hdc, 0, 0, cw, ch, C_BG);
+    // Sidebar background + bronze divider
+    fill_rect_rgb(hdc, 0, 0, SIDEBAR_W, ch, C_SIDEBAR);
+    draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER_SUBTLE, 1);
 
-    let state = {
-        let guard = GUI_SHARED.lock().unwrap();
-        guard
-            .as_ref()
-            .and_then(|s| s.state.lock().ok().map(|st| st.clone()))
-    };
-    let scan_mode = {
-        let guard = GUI_SHARED.lock().unwrap();
-        guard
-            .as_ref()
-            .and_then(|s| s.config.lock().ok().map(|c| c.scan_mode.clone()))
-            .unwrap_or_else(|| "expedition".to_string())
-    };
-    let is_temple_mode = scan_mode == "temple";
-    let is_stash_mode = scan_mode == "stash";
-    let hover = *HOVER_BTN.lock().unwrap();
-    let accent = if is_temple_mode {
-        C_CYAN
-    } else if is_stash_mode {
-        C_JADE
-    } else {
-        C_GOLD
-    };
-    let accent_bright = if is_temple_mode {
-        C_CYAN_BRIGHT
-    } else if is_stash_mode {
-        C_JADE_BRIGHT
-    } else {
-        C_GOLD_BRIGHT
-    };
-    let accent_fill = if is_temple_mode {
-        C_CYAN_FILL
-    } else if is_stash_mode {
-        C_JADE_FILL
-    } else {
-        C_GOLD_FILL
-    };
-
-    let font_brand = make_font(26, FW_BOLD.0 as i32, w!("Georgia"));
+    let font_brand = make_font(23, FW_BOLD.0 as i32, w!("Georgia"));
+    let font_h1 = make_font(20, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
+    let font_h2 = make_font(15, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
+    let font_kpi = make_font(22, FW_BOLD.0 as i32, w!("Segoe UI"));
     let font_bold = make_font(14, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
-    let font_body = make_font(14, FW_NORMAL.0 as i32, w!("Segoe UI"));
-    let font_small = make_font(13, FW_NORMAL.0 as i32, w!("Segoe UI"));
+    let font_body = make_font(13, FW_NORMAL.0 as i32, w!("Segoe UI"));
+    let font_small = make_font(12, FW_NORMAL.0 as i32, w!("Segoe UI"));
 
     SetBkMode(hdc, TRANSPARENT);
     let old_font = SelectObject(hdc, font_brand);
 
-    // Subtle top accent hairline indicating active mechanic
-    draw_hline(hdc, 0, cw, 0, accent, 2);
-
-    // Header: carved serif wordmark + quiet version text
+    // Sidebar brand header
     SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-    draw_text_line(hdc, "RunePOE2", 20, 14, 165, 46);
-
+    draw_text_line(hdc, "RunePOE2", 20, 18, SIDEBAR_W - 16, 46);
     SelectObject(hdc, font_small);
-    SetTextColor(hdc, rgb(C_TEXT_MUTED));
-    draw_text_line(
-        hdc,
-        &format!("v{}", crate::updater::CURRENT_VERSION),
-        162,
-        22,
-        228,
-        44,
-    );
+    SetTextColor(hdc, rgb(C_TEXT_FAINT));
+    draw_text_line(hdc, &format!("v{} · PoE 2 Companion", crate::updater::CURRENT_VERSION), 20, 44, SIDEBAR_W - 12, 62);
+    draw_hline(hdc, 18, SIDEBAR_W - 18, 70, C_BORDER_SUBTLE, 1);
 
-    // Mode segmented switch: [ Runas | Templo | Alijo ]
-    draw_round_box(hdc, 370, 16, 620, 50, 9, C_SUNKEN, C_BORDER);
-    SelectObject(hdc, font_bold);
-    for (idx, rect, label, active, col_bg, col_border, col_txt) in [
-        (
-            30usize,
-            MODE_RUNAS_RECT,
-            "Runas",
-            !is_temple_mode && !is_stash_mode,
-            C_GOLD_FILL,
-            C_GOLD,
-            C_GOLD_BRIGHT,
-        ),
-        (
-            31usize,
-            MODE_TEMPLO_RECT,
-            "Templo",
-            is_temple_mode,
-            C_CYAN_FILL,
-            C_CYAN,
-            C_CYAN_BRIGHT,
-        ),
-        (
-            32usize,
-            MODE_ALIJO_RECT,
-            "Alijo",
-            is_stash_mode,
-            C_JADE_FILL,
-            C_JADE,
-            C_JADE_BRIGHT,
-        ),
-    ] {
-        let is_hov = hover == Some(idx);
-        if active || is_hov {
-            draw_round_box(
-                hdc,
-                rect.0,
-                rect.1,
-                rect.2,
-                rect.3,
-                7,
-                if active { col_bg } else { (32, 34, 40) },
-                if active { col_border } else { (90, 86, 78) },
-            );
+    let active_view = *ACTIVE_VIEW.lock().unwrap();
+    let hover = *HOVER_ID.lock().unwrap();
+    let state = GUI_SHARED
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|s| s.state.lock().ok().map(|st| st.clone())));
+    let hk = GUI_SHARED
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|s| s.hotkeys.lock().ok().map(|b| b.clone())))
+        .unwrap_or(HotkeyBindings {
+            scan: "F7".to_string(),
+            refresh: "F9".to_string(),
+            update: "F10".to_string(),
+        });
+
+    // Draw sidebar navigation items
+    for &(id, view, label, rect) in NAV_ITEMS {
+        let is_act = active_view == view;
+        let is_hov = hover == Some(id);
+        let (acc, fill) = match view {
+            ActiveView::Temple => (C_CYAN, C_CYAN_FILL),
+            ActiveView::Stash => (C_JADE, C_JADE_FILL),
+            _ => (C_GOLD, C_GOLD_FILL),
+        };
+        let nav_bg = if is_act {
+            fill
+        } else if is_hov {
+            (28, 26, 23)
+        } else {
+            C_SIDEBAR
+        };
+        if is_act {
+            draw_round_box(hdc, rect.0, rect.1, rect.2, rect.3, 7, fill, acc);
+            // Left active rail bar
+            draw_round_box(hdc, rect.0, rect.1 + 7, rect.0 + 4, rect.3 - 7, 2, acc, acc);
+        } else if is_hov {
+            draw_round_box(hdc, rect.0, rect.1, rect.2, rect.3, 7, (28, 26, 23), (48, 44, 38));
         }
+        let icon_col = if is_act {
+            acc
+        } else if is_hov {
+            C_TEXT
+        } else {
+            C_TEXT_MUTED
+        };
+        draw_nav_icon(hdc, view, rect.0 + 22, (rect.1 + rect.3) / 2, icon_col, nav_bg);
+        SelectObject(hdc, if is_act { font_bold } else { font_body });
         SetTextColor(
             hdc,
-            rgb(if active {
-                col_txt
+            rgb(if is_act {
+                C_TEXT
             } else if is_hov {
                 C_TEXT
             } else {
-                C_TEXT_MUTED
+                C_TEXT_SOFT
             }),
         );
-        draw_text_centered(hdc, label, rect.0, rect.1, rect.2, rect.3);
+        draw_text_line(hdc, label, rect.0 + 40, rect.1, rect.2 - 10, rect.3);
     }
 
-    if let Some(st) = state {
-        // Subtitle strip: league left, rates right (no middle-dot soup)
-        SelectObject(hdc, font_small);
-        SetTextColor(hdc, rgb(C_TEXT_MUTED));
-        draw_text_line(hdc, &st.league, 20, 48, 280, 68);
-        draw_text_right(hdc, &st.rates_text, 280, 48, cw - 20, 68);
+    // Subtle divider above bottom Settings link
+    draw_hline(hdc, 18, SIDEBAR_W - 18, 572, C_BORDER_SUBTLE, 1);
 
-        // Compact 1-row status strip with left state bar
-        let status_col = match st.status_kind {
+    // Top bar (right of sidebar)
+    let page_title = match active_view {
+        ActiveView::Home => "Resumen general",
+        ActiveView::Stash => "Rastreador del alijo",
+        ActiveView::Runes => "Expedition · Runeshape",
+        ActiveView::Temple => "Templo Vaal · Atziri",
+        ActiveView::Rumours => "Rumores Expedition 1.0",
+        ActiveView::Settings => "Ajustes y atajos",
+    };
+    let page_accent = match active_view {
+        ActiveView::Temple => C_CYAN,
+        ActiveView::Stash => C_JADE,
+        _ => C_GOLD,
+    };
+    let page_accent_fill = match active_view {
+        ActiveView::Temple => C_CYAN_FILL,
+        ActiveView::Stash => C_JADE_FILL,
+        _ => C_GOLD_FILL,
+    };
+
+    SelectObject(hdc, font_h1);
+    SetTextColor(hdc, rgb(C_TEXT));
+    draw_text_line(hdc, page_title, SIDEBAR_W + 24, 12, 624, 38);
+
+    if let Some(ref st) = state {
+        SelectObject(hdc, font_small);
+        let status_dot_col = match st.status_kind {
             StatusKind::Ready => C_GREEN,
-            StatusKind::Busy => accent_bright,
+            StatusKind::Busy => C_GOLD_BRIGHT,
             StatusKind::Error => C_RED,
         };
-        draw_round_box(hdc, 20, 76, cw - 20, 120, 8, C_SURFACE, C_BORDER_SUBTLE);
-        draw_round_box(hdc, 20, 76, 25, 120, 4, status_col, status_col);
+        draw_round_box(hdc, SIDEBAR_W + 24, 43, SIDEBAR_W + 31, 50, 4, status_dot_col, status_dot_col);
+        SetTextColor(hdc, rgb(status_dot_col));
+        draw_text_line(hdc, &st.status_text, SIDEBAR_W + 38, 36, 624, 56);
+    }
 
-        SelectObject(hdc, font_body);
-        SetTextColor(hdc, rgb(status_col));
-        draw_text_line(hdc, &st.status_text, 36, 78, cw - 235, 118);
+    // Action buttons in top-right header
+    let scan_lbl = match active_view {
+        ActiveView::Temple => format!("Escanear templo ({})", hk.scan),
+        ActiveView::Runes => format!("Escanear runas ({})", hk.scan),
+        _ => format!("Valorar alijo ({})", hk.scan),
+    };
+    SelectObject(hdc, font_bold);
+    draw_round_box(
+        hdc,
+        BTN_PRIMARY_SCAN.0,
+        BTN_PRIMARY_SCAN.1,
+        BTN_PRIMARY_SCAN.2,
+        BTN_PRIMARY_SCAN.3,
+        7,
+        page_accent_fill,
+        if hover == Some(0) { C_TEXT } else { page_accent },
+    );
+    SetTextColor(hdc, rgb(C_TEXT));
+    draw_text_centered(hdc, &scan_lbl, BTN_PRIMARY_SCAN.0 + 4, BTN_PRIMARY_SCAN.1, BTN_PRIMARY_SCAN.2 - 4, BTN_PRIMARY_SCAN.3);
 
+    for (id, rect, lbl) in [
+        (1usize, BTN_REFRESH, format!("Precios ({})", hk.refresh)),
+        (2usize, BTN_UPDATE, format!("Act. ({})", hk.update)),
+    ] {
+        let is_hov = hover == Some(id);
+        draw_round_box(
+            hdc,
+            rect.0,
+            rect.1,
+            rect.2,
+            rect.3,
+            7,
+            if is_hov { C_ROW_HOV } else { C_CARD },
+            if is_hov { C_GOLD } else { C_BORDER },
+        );
         SelectObject(hdc, font_small);
-        SetTextColor(hdc, rgb(C_TEXT_MUTED));
-        let meta = if st.last_updated.is_empty() {
-            format!("{} ítems", st.item_count)
-        } else {
-            format!("{} ítems  |  {}", st.item_count, st.last_updated)
-        };
-        draw_text_right(hdc, &meta, cw - 230, 78, cw - 32, 118);
+        SetTextColor(hdc, rgb(if is_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+        draw_text_centered(hdc, &lbl, rect.0 + 2, rect.1, rect.2 - 2, rect.3);
+    }
 
-        // Action bar: 1 bold primary CTA + 2 quiet utilities
-        let active_tab = *ACTIVE_TAB.lock().unwrap();
-        let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
-        let hk = {
-            let guard = GUI_SHARED.lock().unwrap();
-            guard
-                .as_ref()
-                .and_then(|s| s.hotkeys.lock().ok().map(|b| b.clone()))
-                .unwrap_or(HotkeyBindings {
-                    scan: "F7".to_string(),
-                    refresh: "F9".to_string(),
-                    update: "F10".to_string(),
-                })
-        };
+    draw_hline(hdc, SIDEBAR_W + 1, cw, 64, C_BORDER_SUBTLE, 1);
 
-        let scan_label = if is_temple_mode {
-            format!("Escanear templo ({})", hk.scan)
-        } else if is_stash_mode {
-            format!("Valorar alijo ({})", hk.scan)
-        } else {
-            format!("Escanear runas ({})", hk.scan)
-        };
-        let action_labels = [
-            scan_label,
-            format!("Precios ({})", hk.refresh),
-            format!("Actualizar ({})", hk.update),
-        ];
-
-        SelectObject(hdc, font_bold);
-        for (idx, &(l, t, r, b)) in ACTION_RECTS.iter().enumerate() {
-            let is_hov = hover == Some(idx);
-            let (fill, border, txt) = if idx == 0 {
-                if is_hov {
-                    (accent_fill, accent_bright, accent_bright)
-                } else {
-                    (accent_fill, accent, accent_bright)
-                }
-            } else if is_hov {
-                ((36, 38, 44), C_GOLD_DIM, C_TEXT)
-            } else {
-                (C_SURFACE, C_BORDER_SUBTLE, C_TEXT_SOFT)
-            };
-            draw_round_box(hdc, l, t, r, b, 8, fill, border);
-            SetTextColor(hdc, rgb(txt));
-            draw_text_centered(hdc, &action_labels[idx], l + 6, t, r - 6, b);
-        }
-
-        // Underline navigation tab bar
-        draw_hline(hdc, 20, cw - 20, 222, C_BORDER_SUBTLE, 1);
-        let tab_items = [
-            (3usize, ActiveTab::Main, "Resumen"),
-            (4usize, ActiveTab::Rumours, "Rumores"),
-            (5usize, ActiveTab::TempleGuide, "Templo"),
-            (6usize, ActiveTab::Hotkeys, "Ajustes"),
-        ];
-        for (idx, tab, label) in tab_items {
-            let (l, t, r, b) = TAB_RECTS[idx - 3];
-            let is_act = active_tab == tab;
-            let is_hov = hover == Some(idx);
-            SelectObject(hdc, if is_act { font_bold } else { font_body });
-            SetTextColor(
-                hdc,
-                rgb(if is_act {
-                    accent_bright
-                } else if is_hov {
-                    C_TEXT
-                } else {
-                    C_TEXT_MUTED
-                }),
-            );
-            draw_text_centered(hdc, label, l, t, r, b - 2);
-            if is_act {
-                draw_hline(hdc, l + 8, r - 8, 221, accent, 2);
-            }
-        }
-
-        // Content well
-        let panel_top = 232;
-        let panel_bottom = ch - 38;
-        draw_round_box(hdc, 20, panel_top, cw - 20, panel_bottom, 9, C_SUNKEN, C_BORDER_SUBTLE);
-
-        let mut y = panel_top + 12;
-        if active_tab == ActiveTab::Hotkeys {
-            let (account_val, tab_val) = {
-                let guard = GUI_SHARED.lock().unwrap();
-                guard
-                    .as_ref()
-                    .and_then(|s| {
-                        s.config
-                            .lock()
-                            .ok()
-                            .map(|c| (c.account_name.clone(), c.stash_tab_name.clone()))
-                    })
-                    .unwrap_or_default()
-            };
-            let editing_field = *EDITING_FIELD.lock().unwrap();
-
-            SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-            draw_text_line(
-                hdc,
-                "Atajos (teclado o mando; Ctrl/Alt/Shift valen solos)",
-                34,
-                y,
-                cw - 34,
-                y + 20,
-            );
-
-            let rows = [
-                ("Escanear / valorar", &hk.scan),
-                ("Actualizar precios (poe.ninja)", &hk.refresh),
-                ("Buscar actualización (GitHub)", &hk.update),
-            ];
-
-            for (slot, (title, key_str)) in rows.iter().enumerate() {
-                let (bl, bt, br, bb) = HOTKEY_CHANGE_RECTS[slot];
-                SelectObject(hdc, font_body);
+    // Main page content
+    if let Some(st) = state {
+        match active_view {
+            ActiveView::Stash => {
+                // === TOP ANALYTICS ROW ===
+                // Left Card: Value over time (Area-Line chart)
+                let lc = (SIDEBAR_W + 24, 78, 690, 250);
+                draw_round_box(hdc, lc.0, lc.1, lc.2, lc.3, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, title, 34, bt, 266, bb);
+                draw_text_line(hdc, "Valor del alijo en el tiempo", lc.0 + 16, lc.1 + 10, lc.0 + 260, lc.1 + 32);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Historial guardado en stash_history.json", lc.0 + 16, lc.1 + 30, lc.0 + 260, lc.1 + 46);
 
-                draw_round_box(hdc, 274, bt + 1, 392, bb - 1, 6, C_SURFACE, C_BORDER);
-                SelectObject(hdc, font_bold);
+                let cur_div = st.last_stash.as_ref().map(|v| v.total_div).unwrap_or_else(|| {
+                    st.stash_history.last().map(|s| s.total_div).unwrap_or(0.0)
+                });
+                SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_centered(hdc, key_str, 278, bt + 1, 388, bb - 1);
-
-                let is_cap = capturing_slot == Some(slot);
-                let is_hov = hover == Some(10 + slot);
-                draw_round_box(
-                    hdc,
-                    bl,
-                    bt,
-                    br,
-                    bb,
-                    7,
-                    if is_cap {
-                        C_GOLD_FILL
-                    } else if is_hov {
-                        (38, 40, 46)
-                    } else {
-                        C_SURFACE
-                    },
-                    if is_cap || is_hov { C_GOLD } else { C_BORDER_SUBTLE },
-                );
-                SetTextColor(hdc, rgb(if is_cap { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-                let cap_label = if is_cap {
-                    "Pulsa tecla… (Esc)"
-                } else {
-                    "Cambiar tecla"
-                };
-                draw_text_centered(hdc, cap_label, bl + 4, bt, br - 4, bb);
-            }
-
-            draw_hline(hdc, 34, cw - 34, 386, C_BORDER_SUBTLE, 1);
-
-            for (f_idx, label, rect, val, placeholder) in [
-                (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
-                (1usize, "Pestaña pública", FIELD_TAB_RECT, &tab_val, "Vacío = todas públicas"),
-            ] {
-                SelectObject(hdc, font_body);
-                SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, label, 34, rect.1, rect.0 - 8, rect.3);
-
-                let is_ed = editing_field == Some(f_idx);
-                let is_hov = hover == Some(40 + f_idx);
-                draw_round_box(
-                    hdc,
-                    rect.0,
-                    rect.1,
-                    rect.2,
-                    rect.3,
-                    6,
-                    if is_ed { C_JADE_FILL } else { C_SURFACE },
-                    if is_ed {
-                        C_JADE
-                    } else if is_hov {
-                        C_GOLD_DIM
-                    } else {
-                        C_BORDER
-                    },
-                );
-                let display = if val.is_empty() && !is_ed {
-                    placeholder.to_string()
-                } else if is_ed {
-                    format!("{val}|")
-                } else {
-                    val.clone()
-                };
-                SetTextColor(
-                    hdc,
-                    rgb(if val.is_empty() && !is_ed {
-                        C_TEXT_FAINT
-                    } else if is_ed {
-                        C_JADE_BRIGHT
-                    } else {
-                        C_TEXT
-                    }),
-                );
-                draw_text_line(hdc, &display, rect.0 + 10, rect.1, rect.2 - 10, rect.3);
-            }
-
-            let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
-            let r_hov = hover == Some(20);
-            draw_round_box(
-                hdc,
-                rl,
-                rt,
-                rr,
-                rb,
-                7,
-                if r_hov { C_GOLD_FILL } else { C_SURFACE },
-                if r_hov { C_GOLD } else { C_BORDER_SUBTLE },
-            );
-            SelectObject(hdc, font_small);
-            SetTextColor(hdc, rgb(if r_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-            draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
-
-            SelectObject(hdc, font_small);
-            SetTextColor(hdc, rgb(C_TEXT_MUTED));
-            draw_text_line(
-                hdc,
-                "Clic para editar (admite Ctrl+V y Enter). Se guarda en config.json.",
-                34,
-                474,
-                cw - 34,
-                496,
-            );
-        } else if active_tab == ActiveTab::TempleGuide {
-            let list = crate::temple_guide::TEMPLE_GUIDE;
-            let total = list.len();
-            let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(LIST_VISIBLE));
-            let end = (scroll + LIST_VISIBLE).min(total);
-
-            SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-            draw_text_line(hdc, "Guía del Templo Vaal", 34, y, 360, y + 20);
-            SelectObject(hdc, font_small);
-            SetTextColor(hdc, rgb(C_TEXT_MUTED));
-            draw_text_right(
-                hdc,
-                &format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total),
-                360,
-                y,
-                cw - 44,
-                y + 20,
-            );
-            y += 26;
-
-            for item in &list[scroll..end] {
-                let (tag_bg, tag_txt) = match item.tag {
-                    "ATZIRI" => (C_GOLD_FILL, C_GOLD_BRIGHT),
-                    "REGLA" => (C_CYAN_FILL, C_CYAN_BRIGHT),
-                    _ => ((22, 46, 34), C_GREEN),
-                };
-                draw_round_box(hdc, 34, y + 2, 92, y + 22, 5, tag_bg, tag_txt);
-                SelectObject(hdc, font_small);
-                SetTextColor(hdc, rgb(tag_txt));
-                draw_text_centered(hdc, item.tag, 36, y + 1, 90, y + 22);
-
-                SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, item.title, 102, y, cw - 46, y + 20);
-
-                SelectObject(hdc, font_small);
-                SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, item.detail, 102, y + 20, cw - 46, y + 38);
-
-                y += 44;
-            }
-            draw_scrollbar(hdc, cw - 34, panel_top + 38, panel_bottom - 12, total, LIST_VISIBLE, scroll, C_CYAN);
-        } else if active_tab == ActiveTab::Rumours {
-            let list = crate::rumours::EXPEDITION_RUMOURS;
-            let total = list.len();
-            let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(LIST_VISIBLE));
-            let end = (scroll + LIST_VISIBLE).min(total);
-
-            SelectObject(hdc, font_bold);
-            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-            draw_text_line(hdc, "Rumores Expedition 1.0 (mejor a peor)", 34, y, 380, y + 20);
-            SelectObject(hdc, font_small);
-            SetTextColor(hdc, rgb(C_TEXT_MUTED));
-            draw_text_right(
-                hdc,
-                &format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total),
-                380,
-                y,
-                cw - 44,
-                y + 20,
-            );
-            y += 26;
-
-            for item in &list[scroll..end] {
-                let (tier_bg, tier_txt) = match item.tier {
-                    "S+" | "S" => (C_GOLD_FILL, C_GOLD_BRIGHT),
-                    "A" => ((22, 46, 34), C_GREEN),
-                    "B" => (C_CYAN_FILL, C_CYAN_BRIGHT),
-                    _ => ((34, 35, 40), C_TEXT_MUTED),
-                };
-                draw_round_box(hdc, 34, y + 2, 68, y + 22, 5, tier_bg, tier_txt);
-                SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(tier_txt));
-                draw_text_centered(hdc, item.tier, 36, y + 1, 66, y + 22);
-
-                SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(
-                    hdc,
-                    &format!("\"{}\"  —  {}", item.rumour, item.zone),
-                    78,
-                    y,
-                    cw - 46,
-                    y + 20,
-                );
-
-                SelectObject(hdc, font_small);
-                SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, item.summary, 78, y + 20, cw - 46, y + 38);
-
-                y += 44;
-            }
-            draw_scrollbar(hdc, cw - 34, panel_top + 38, panel_bottom - 12, total, LIST_VISIBLE, scroll, C_GOLD);
-        } else {
-            if !st.last_rows.is_empty() {
-                let has_pinned_total = st
-                    .last_rows
-                    .first()
-                    .is_some_and(|l| l.starts_with("Total ("));
-                let body_rows: &[String] = if has_pinned_total {
-                    &st.last_rows[1..]
-                } else {
-                    &st.last_rows
-                };
-                let total_body = body_rows.len();
-                let is_scrollable = total_body > MAIN_VISIBLE_SCROLL;
-                let scroll = if is_scrollable {
-                    (*MAIN_SCROLL.lock().unwrap()).min(total_body.saturating_sub(MAIN_VISIBLE_SCROLL))
-                } else {
-                    0
-                };
-                let vis_count = if is_scrollable {
-                    MAIN_VISIBLE_SCROLL
-                } else {
-                    total_body
-                };
-                let end = (scroll + vis_count).min(total_body);
-
-                SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(accent_bright));
-                let last_hdr = if is_temple_mode {
-                    "Último escaneo del Templo"
-                } else if is_stash_mode {
-                    "Última valoración del Alijo (div / ex / cha)"
-                } else {
-                    "Último escaneo de Runas"
-                };
-                draw_text_line(hdc, last_hdr, 34, y, 400, y + 20);
-                if total_body > 0 {
+                draw_text_right(hdc, &format!("{cur_div:.2} div"), lc.2 - 128, lc.1 + 10, lc.2 - 16, lc.1 + 32);
+                if let Some((dd, dp)) = latest_delta(&st.stash_history) {
                     SelectObject(hdc, font_small);
-                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    let count_txt = if is_scrollable {
-                        format!("{}–{} de {} (usa la rueda)", scroll + 1, end, total_body)
-                    } else {
-                        format!("{total_body} ítems")
-                    };
-                    draw_text_right(hdc, &count_txt, 400, y, cw - 44, y + 20);
-                }
-                y += 22;
-
-                if has_pinned_total {
-                    SelectObject(hdc, font_bold);
-                    SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                    draw_text_line(hdc, &st.last_rows[0], 34, y, cw - 44, y + 20);
-                    y += 24;
-                } else {
-                    y += 2;
+                    let dcol = if dd >= 0.0 { C_GREEN } else { C_RED };
+                    SetTextColor(hdc, rgb(dcol));
+                    let sign = if dd >= 0.0 { "+" } else { "" };
+                    draw_text_right(hdc, &format!("{sign}{dd:.2} div ({sign}{dp:.1}%)"), lc.2 - 220, lc.1 + 29, lc.2 - 16, lc.1 + 46);
                 }
 
-                let list_top = y;
-                let right_pad = if is_scrollable { cw - 44 } else { cw - 34 };
-                SelectObject(hdc, font_body);
-                for line in &body_rows[scroll..end] {
-                    let is_best = line.contains("[BEST]");
-                    let is_path = line.contains("Path #") || line.contains("[Camino]");
-                    let is_side = line.contains("ponla") || line.contains("[Sala lateral]");
-                    let is_val = line.starts_with("[VAL]");
-                    let is_sin = line.starts_with("[SIN]");
-                    if is_best || is_path || is_side || is_val || is_sin {
-                        let (tag, bg_c, tx_c) = if is_best {
-                            ("BEST", C_GOLD_FILL, C_GOLD_BRIGHT)
-                        } else if is_path {
-                            ("PATH", C_GOLD_FILL, C_GOLD_BRIGHT)
-                        } else if is_val {
-                            ("VAL", C_JADE_FILL, C_JADE_BRIGHT)
-                        } else if is_sin {
-                            ("SIN", (38, 36, 36), C_TEXT_MUTED)
-                        } else {
-                            ("SALA", C_CYAN_FILL, C_CYAN_BRIGHT)
-                        };
-                        draw_round_box(hdc, 34, y + 1, 78, y + 19, 4, bg_c, tx_c);
-                        SelectObject(hdc, font_small);
-                        SetTextColor(hdc, rgb(tx_c));
-                        draw_text_centered(hdc, tag, 34, y, 78, y + 19);
-                        SelectObject(hdc, font_body);
-                        let clean = line
-                            .replace("[BEST]", "")
-                            .replace("[VAL]", "")
-                            .replace("[SIN]", "")
-                            .trim()
-                            .to_string();
-                        SetTextColor(
-                            hdc,
-                            rgb(if is_best || is_path {
-                                C_GOLD_BRIGHT
-                            } else if is_val {
-                                C_JADE_BRIGHT
-                            } else if is_sin {
-                                C_TEXT_MUTED
-                            } else {
-                                C_TEXT
-                            }),
-                        );
-                        draw_text_line(hdc, &clean, 86, y - 1, right_pad, y + 20);
-                    } else {
-                        SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                        draw_text_line(hdc, line, 34, y - 1, right_pad, y + 20);
-                    }
-                    y += 22;
-                }
-                if is_scrollable {
-                    draw_scrollbar(
-                        hdc,
-                        cw - 34,
-                        list_top,
-                        panel_bottom - 12,
-                        total_body,
-                        MAIN_VISIBLE_SCROLL,
-                        scroll,
-                        accent,
-                    );
+                let values: Vec<f64> = if !st.stash_history.is_empty() {
+                    st.stash_history.iter().map(|s| s.total_div).collect()
+                } else if cur_div > 0.0 {
+                    vec![cur_div]
                 } else {
-                    y += 6;
-                    draw_hline(hdc, 34, cw - 34, y, C_BORDER_SUBTLE, 1);
-                    y += 10;
-                }
-            } else {
-                SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                let empty_title = if is_temple_mode {
-                    "Pulsa Escanear templo con la Temple Console abierta."
-                } else if is_stash_mode {
-                    "Configura tu cuenta en Ajustes y pulsa Valorar alijo."
-                } else {
-                    "Pulsa Escanear runas con Runeshape Combinations abierto."
+                    vec![]
                 };
-                draw_text_line(hdc, empty_title, 34, y, cw - 34, y + 22);
-                y += 30;
-            }
+                let chart_x = lc.0 + 48;
+                let chart_y = lc.1 + 52;
+                let chart_w = (lc.2 - 18 - chart_x).max(60);
+                let chart_h = 98;
+                let (chart_buf, min_v, max_v) = render_area_chart_bgra(
+                    chart_w as usize,
+                    chart_h as usize,
+                    C_CARD,
+                    &values,
+                    C_GOLD,
+                );
+                blit_bgra(hdc, chart_x, chart_y, chart_w, chart_h, &chart_buf);
 
-            if y < panel_bottom - 48 {
-                SelectObject(hdc, font_bold);
-                SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Actividad reciente", 34, y, cw - 34, y + 20);
-                y += 22;
-
+                // Y-axis min/max labels
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_FAINT));
+                draw_text_right(hdc, &format!("{max_v:.1}d"), lc.0 + 6, chart_y + 2, chart_x - 4, chart_y + 18);
+                draw_text_right(hdc, &format!("{min_v:.1}d"), lc.0 + 6, chart_y + chart_h - 20, chart_x - 4, chart_y + chart_h - 2);
+                if let (Some(first), Some(last)) = (st.stash_history.first(), st.stash_history.last()) {
+                    draw_text_line(hdc, &first.short_label(), chart_x, chart_y + chart_h + 2, chart_x + 70, lc.3 - 4);
+                    draw_text_right(hdc, &last.short_label(), chart_x + chart_w - 70, chart_y + chart_h + 2, chart_x + chart_w, lc.3 - 4);
+                }
+
+                // Right Card: Category Donut breakdown
+                let rc = (704, 78, 1008, 250);
+                draw_round_box(hdc, rc.0, rc.1, rc.2, rc.3, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, "Desglose de valor", rc.0 + 16, rc.1 + 10, rc.2 - 16, lc.1 + 32);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Por categoría en la última lectura", rc.0 + 16, rc.1 + 30, rc.2 - 16, lc.1 + 46);
+
+                let d_size = 112i32;
+                let d_x = rc.0 + 16;
+                let d_y = rc.1 + 52;
+                let d_buf = render_donut_chart_bgra(d_size as usize, C_CARD, &st.stash_breakdown);
+                blit_bgra(hdc, d_x, d_y, d_size, d_size, &d_buf);
+
+                // Donut center total
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_centered(hdc, &format!("{cur_div:.1}d"), d_x, d_y, d_x + d_size, d_y + d_size);
+
+                // Legend on right of donut
+                let mut ly = rc.1 + 54;
+                for sl in st.stash_breakdown.iter().take(5) {
+                    draw_round_box(hdc, rc.0 + 142, ly + 4, rc.0 + 152, ly + 14, 5, sl.color, sl.color);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                    draw_text_line(hdc, &sl.label, rc.0 + 158, ly, rc.2 - 66, ly + 18);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_right(hdc, &format!("{:.2}d", sl.value_div), rc.2 - 62, ly, rc.2 - 14, ly + 18);
+                    ly += 21;
+                }
+                if st.stash_breakdown.is_empty() {
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_FAINT));
+                    draw_text_line(hdc, "Sin datos aún", rc.0 + 144, rc.1 + 96, rc.2 - 14, rc.1 + 116);
+                }
+
+                // === BOTTOM TABLE CARD ===
+                let tc = (SIDEBAR_W + 24, 262, 1008, ch - 34);
+                draw_round_box(hdc, tc.0, tc.1, tc.2, tc.3, 9, C_CARD, C_BORDER_SUBTLE);
+
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, "Detalles de la instantánea", tc.0 + 16, tc.1 + 10, tc.0 + 260, tc.1 + 32);
+
+                if let Some(ref val) = st.last_stash {
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                    draw_text_right(
+                        hdc,
+                        &format!(
+                            "Total: {}  |  {} val. · {} sin precio",
+                            val.total_formatted(),
+                            val.priced_count,
+                            val.unpriced_count
+                        ),
+                        tc.0 + 300,
+                        tc.1 + 10,
+                        tc.2 - 16,
+                        tc.1 + 32,
+                    );
+                }
+
+                // Live Search Input
+                let q = SEARCH_QUERY.lock().unwrap().clone();
+                let is_ed = *EDITING_FIELD.lock().unwrap() == Some(2);
+                draw_round_box(
+                    hdc,
+                    SEARCH_RECT.0,
+                    SEARCH_RECT.1,
+                    SEARCH_RECT.2,
+                    SEARCH_RECT.3,
+                    6,
+                    C_INPUT,
+                    if is_ed { C_JADE } else { C_BORDER },
+                );
+                // Subtle magnifying glass icon inside search input
+                let spen = CreatePen(PS_SOLID, 1, rgb(C_TEXT_FAINT));
+                let sbr = CreateSolidBrush(rgb(C_INPUT));
+                let osp = SelectObject(hdc, spen);
+                let osb = SelectObject(hdc, sbr);
+                let _ = Ellipse(hdc, SEARCH_RECT.0 + 10, SEARCH_RECT.1 + 10, SEARCH_RECT.0 + 21, SEARCH_RECT.1 + 21);
+                let _ = MoveToEx(hdc, SEARCH_RECT.0 + 19, SEARCH_RECT.1 + 20, None);
+                let _ = LineTo(hdc, SEARCH_RECT.0 + 24, SEARCH_RECT.1 + 25);
+                SelectObject(hdc, osb);
+                SelectObject(hdc, osp);
+                let _ = DeleteObject(sbr);
+                let _ = DeleteObject(spen);
+
+                SelectObject(hdc, font_body);
+                let s_disp = if q.is_empty() && !is_ed {
+                    "Buscar objetos…".to_string()
+                } else if is_ed {
+                    format!("{q}|")
+                } else {
+                    q.clone()
+                };
+                SetTextColor(hdc, rgb(if q.is_empty() && !is_ed { C_TEXT_FAINT } else { C_TEXT }));
+                draw_text_line(hdc, &s_disp, SEARCH_RECT.0 + 30, SEARCH_RECT.1, SEARCH_RECT.2 - 10, SEARCH_RECT.3);
+
+                // Filter & sort items from structured `last_stash`
+                let sort_col = *SORT_COL.lock().unwrap();
+                let q_low = q.trim().to_lowercase();
+                let mut rows: Vec<&crate::stash_api::StashItem> = st
+                    .last_stash
+                    .as_ref()
+                    .map(|v| {
+                        v.items
+                            .iter()
+                            .filter(|it| q_low.is_empty() || it.name.to_lowercase().contains(&q_low))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                match sort_col {
+                    SortCol::ValueDesc => rows.sort_by(|a, b| {
+                        b.has_price.cmp(&a.has_price).then_with(|| b.total_ex.total_cmp(&a.total_ex))
+                    }),
+                    SortCol::ValueAsc => rows.sort_by(|a, b| {
+                        b.has_price.cmp(&a.has_price).then_with(|| a.total_ex.total_cmp(&b.total_ex))
+                    }),
+                    SortCol::QtyDesc => rows.sort_by(|a, b| b.stack_size.cmp(&a.stack_size)),
+                    SortCol::NameAsc => rows.sort_by(|a, b| a.name.cmp(&b.name)),
+                }
+
+                // Right-side capture timestamp + tab + row count info next to search
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                let tab_disp = st
+                    .last_stash
+                    .as_ref()
+                    .map(|v| if v.tab_filter.is_empty() { "todas" } else { v.tab_filter.as_str() })
+                    .unwrap_or("—");
+                let cap_meta = match st.stash_history.last() {
+                    Some(last) => format!(
+                        "Capturado {}  ·  Pestaña: {tab_disp}  ·  {} filas",
+                        last.date_time_label(),
+                        rows.len()
+                    ),
+                    None => format!("Pestaña: {tab_disp}  ·  {} filas", rows.len()),
+                };
+                draw_text_right(
+                    hdc,
+                    &cap_meta,
+                    552,
+                    SEARCH_RECT.1,
+                    tc.2 - 16,
+                    SEARCH_RECT.3,
+                );
+
+                // Column headers
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(if sort_col == SortCol::NameAsc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
+                draw_text_line(hdc, "Objeto", SORT_NAME_RECT.0 + 10, 344, 530, 368);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Origen", 536, 344, 636, 368);
+                SetTextColor(hdc, rgb(if sort_col == SortCol::QtyDesc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
+                draw_text_right(hdc, "Cant.", SORT_QTY_RECT.0, 344, SORT_QTY_RECT.2, 368);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_right(hdc, "Unitario", 718, 344, 804, 368);
+                SetTextColor(
+                    hdc,
+                    rgb(if matches!(sort_col, SortCol::ValueDesc | SortCol::ValueAsc) {
+                        C_GOLD_BRIGHT
+                    } else {
+                        C_TEXT_MUTED
+                    }),
+                );
+                let val_hdr = if sort_col == SortCol::ValueAsc {
+                    "Valor total ▲"
+                } else {
+                    "Valor total ▼"
+                };
+                draw_text_right(hdc, val_hdr, SORT_VAL_RECT.0, 344, tc.2 - 26, 368);
+                draw_hline(hdc, tc.0 + 12, tc.2 - 14, 370, C_BORDER_SUBTLE, 1);
+
+                // Rows
+                let max_s = rows.len().saturating_sub(TABLE_VISIBLE);
+                let scroll = (*MAIN_SCROLL.lock().unwrap()).min(max_s);
+                *MAIN_SCROLL.lock().unwrap() = scroll;
+                let end = (scroll + TABLE_VISIBLE).min(rows.len());
+
+                let mut ry = 374;
+                for (i, item) in rows[scroll..end].iter().enumerate() {
+                    if i % 2 == 1 {
+                        fill_rect_rgb(hdc, tc.0 + 10, ry, tc.2 - 22, ry + 26, C_ROW_ALT);
+                    }
+                    // Tiny colored dot indicating priced/unique/unpriced
+                    let dot_col = if !item.has_price {
+                        C_TEXT_FAINT
+                    } else if item.rarity.eq_ignore_ascii_case("unique") {
+                        (188, 122, 72)
+                    } else if item.total_div >= 0.5 {
+                        C_GOLD
+                    } else {
+                        C_JADE
+                    };
+                    draw_round_box(hdc, tc.0 + 18, ry + 9, tc.0 + 25, ry + 16, 4, dot_col, dot_col);
+
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(if item.has_price { C_TEXT } else { C_TEXT_MUTED }));
+                    draw_text_line(hdc, &item.name, tc.0 + 34, ry, 530, ry + 26);
+
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, &item.stash_name, 536, ry, 636, ry + 26);
+
+                    SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                    draw_text_right(hdc, &format!("{}", item.stack_size), 640, ry, 710, ry + 26);
+
+                    if item.has_price {
+                        let unit_ex = item.total_ex / item.stack_size.max(1) as f64;
+                        SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                        draw_text_right(hdc, &format!("{unit_ex:.1} ex"), 718, ry, 804, ry + 26);
+
+                        SelectObject(hdc, font_bold);
+                        SetTextColor(hdc, rgb(if item.total_div >= 0.5 { C_GOLD_BRIGHT } else { C_JADE_BRIGHT }));
+                        draw_text_right(
+                            hdc,
+                            &format_div_ex_cha(item.total_div, item.total_ex, item.total_cha),
+                            812,
+                            ry,
+                            tc.2 - 26,
+                            ry + 26,
+                        );
+                    } else {
+                        SetTextColor(hdc, rgb(C_TEXT_FAINT));
+                        let tag = if item.rarity.eq_ignore_ascii_case("rare") { "Raro" } else { "Sin precio" };
+                        draw_text_right(hdc, tag, 812, ry, tc.2 - 26, ry + 26);
+                    }
+                    ry += 26;
+                }
+
+                if rows.is_empty() {
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    let msg = if st.last_stash.is_none() {
+                        "Pulsa Valorar alijo (F7) para leer tu Currency Tab privada o tu pestaña pública."
+                    } else {
+                        "Ningún objeto coincide con la búsqueda."
+                    };
+                    draw_text_centered(hdc, msg, tc.0 + 20, 400, tc.2 - 20, 480);
+                }
+
+                draw_scrollbar(hdc, tc.2 - 16, 376, tc.3 - 10, rows.len(), TABLE_VISIBLE, scroll, C_JADE);
+            }
+            ActiveView::Home => {
+                // Overview dashboard: 3 KPI cards + Recent activity
+                let kpis = [
+                    ("Valor del alijo", st.last_stash.as_ref().map(|v| format!("{:.2} div", v.total_div)).unwrap_or_else(|| "—".into()), C_JADE_BRIGHT),
+                    ("Catálogo poe.ninja", format!("{} ítems", st.stash_item_count), C_GOLD_BRIGHT),
+                    ("Runeshape OCR", format!("{} ítems", st.item_count), C_CYAN_BRIGHT),
+                ];
+                let kw = 252;
+                for (i, (label, val, col)) in kpis.iter().enumerate() {
+                    let x0 = SIDEBAR_W + 24 + (i as i32) * (kw + 18);
+                    draw_round_box(hdc, x0, 82, x0 + kw, 174, 9, C_CARD, C_BORDER_SUBTLE);
+                    draw_round_box(hdc, x0, 82, x0 + 5, 174, 3, *col, *col);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, label, x0 + 18, 96, x0 + kw - 14, 116);
+                    SelectObject(hdc, font_kpi);
+                    SetTextColor(hdc, rgb(*col));
+                    draw_text_line(hdc, val, x0 + 18, 120, x0 + kw - 14, 160);
+                }
+
+                // League & Rates Card
+                draw_round_box(hdc, SIDEBAR_W + 24, 190, 1008, 250, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(C_TEXT));
+                draw_text_line(hdc, &format!("Liga activa: {}", st.league), SIDEBAR_W + 42, 202, 700, 224);
+                SelectObject(hdc, font_body);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_right(hdc, &st.rates_text, 700, 202, 990, 224);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, &format!("Última actualización de precios: {} (automática cada 1 h)", st.last_updated), SIDEBAR_W + 42, 224, 990, 242);
+
+                // Activity log
+                draw_round_box(hdc, SIDEBAR_W + 24, 266, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, "Actividad reciente", SIDEBAR_W + 40, 280, 990, 304);
+                draw_hline(hdc, SIDEBAR_W + 40, 992, 308, C_BORDER_SUBTLE, 1);
+                SelectObject(hdc, font_body);
+                let mut ly = 320;
                 for log in st.logs.iter().rev() {
-                    if y + 18 > panel_bottom - 10 {
+                    if ly + 22 > ch - 46 {
                         break;
                     }
-                    draw_text_line(hdc, log, 34, y, cw - 34, y + 18);
-                    y += 18;
+                    SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                    draw_text_line(hdc, log, SIDEBAR_W + 40, ly, 990, ly + 20);
+                    ly += 22;
                 }
+            }
+            ActiveView::Runes => {
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, "Último escaneo · Runeshape Combinations", SIDEBAR_W + 42, 96, 990, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+                let mut y = 138;
+                if st.last_rows.is_empty() {
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, "Abre Runeshape Combinations en PoE 2 y pulsa F7.", SIDEBAR_W + 42, y, 990, y + 24);
+                } else {
+                    for line in st.last_rows.iter().take(16) {
+                        let is_best = line.contains("[BEST]");
+                        if is_best {
+                            draw_round_box(hdc, SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22, 4, C_GOLD_FILL, C_GOLD_BRIGHT);
+                            SelectObject(hdc, font_small);
+                            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                            draw_text_centered(hdc, "BEST", SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22);
+                            SelectObject(hdc, font_bold);
+                            draw_text_line(hdc, &line.replace("[BEST]", "").trim().to_string(), SIDEBAR_W + 98, y, 990, y + 24);
+                        } else {
+                            SelectObject(hdc, font_body);
+                            SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                            draw_text_line(hdc, line, SIDEBAR_W + 42, y, 990, y + 24);
+                        }
+                        y += 28;
+                    }
+                }
+            }
+            ActiveView::Temple => {
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                let list = crate::temple_guide::TEMPLE_GUIDE;
+                let total = list.len();
+                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(GUIDE_VISIBLE));
+                let end = (scroll + GUIDE_VISIBLE).min(total);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
+                draw_text_line(hdc, "Guía del Templo Vaal (Alva / Atziri / Sinergias)", SIDEBAR_W + 42, 96, 760, 120);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_right(hdc, &format!("{}–{} de {} (rueda scroll)", scroll + 1, end, total), 760, 96, 982, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+
+                let mut y = 138;
+                for item in &list[scroll..end] {
+                    let (tbg, ttx) = match item.tag {
+                        "ATZIRI" => (C_GOLD_FILL, C_GOLD_BRIGHT),
+                        "REGLA" => (C_CYAN_FILL, C_CYAN_BRIGHT),
+                        _ => (C_JADE_FILL, C_JADE_BRIGHT),
+                    };
+                    draw_round_box(hdc, SIDEBAR_W + 42, y + 4, SIDEBAR_W + 102, y + 26, 5, tbg, ttx);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(ttx));
+                    draw_text_centered(hdc, item.tag, SIDEBAR_W + 44, y + 4, SIDEBAR_W + 100, y + 26);
+
+                    SelectObject(hdc, font_bold);
+                    SetTextColor(hdc, rgb(C_TEXT));
+                    draw_text_line(hdc, item.title, SIDEBAR_W + 114, y, 976, y + 22);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, item.detail, SIDEBAR_W + 114, y + 22, 976, y + 42);
+                    y += 58;
+                }
+                draw_scrollbar(hdc, 990, 138, ch - 46, total, GUIDE_VISIBLE, scroll, C_CYAN);
+            }
+            ActiveView::Rumours => {
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                let list = crate::rumours::EXPEDITION_RUMOURS;
+                let total = list.len();
+                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(GUIDE_VISIBLE));
+                let end = (scroll + GUIDE_VISIBLE).min(total);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, "Rumores Expedition 1.0 (mejor a peor)", SIDEBAR_W + 42, 96, 760, 120);
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_right(hdc, &format!("{}–{} de {} (rueda scroll)", scroll + 1, end, total), 760, 96, 982, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+
+                let mut y = 138;
+                for item in &list[scroll..end] {
+                    let (tbg, ttx) = match item.tier {
+                        "S+" | "S" => (C_GOLD_FILL, C_GOLD_BRIGHT),
+                        "A" => (C_JADE_FILL, C_JADE_BRIGHT),
+                        "B" => (C_CYAN_FILL, C_CYAN_BRIGHT),
+                        _ => ((34, 33, 30), C_TEXT_MUTED),
+                    };
+                    draw_round_box(hdc, SIDEBAR_W + 42, y + 4, SIDEBAR_W + 80, y + 26, 5, tbg, ttx);
+                    SelectObject(hdc, font_bold);
+                    SetTextColor(hdc, rgb(ttx));
+                    draw_text_centered(hdc, item.tier, SIDEBAR_W + 44, y + 4, SIDEBAR_W + 78, y + 26);
+
+                    SetTextColor(hdc, rgb(C_TEXT));
+                    draw_text_line(hdc, &format!("\"{}\"  —  {}", item.rumour, item.zone), SIDEBAR_W + 92, y, 976, y + 22);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, item.summary, SIDEBAR_W + 92, y + 22, 976, y + 42);
+                    y += 58;
+                }
+                draw_scrollbar(hdc, 990, 138, ch - 46, total, GUIDE_VISIBLE, scroll, C_GOLD);
+            }
+            ActiveView::Settings => {
+                let (account_val, tab_val) = GUI_SHARED
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.config.lock().ok().map(|c| (c.account_name.clone(), c.stash_tab_name.clone()))))
+                    .unwrap_or_default();
+                let editing_field = *EDITING_FIELD.lock().unwrap();
+                let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
+
+                // Hotkeys card
+                draw_round_box(hdc, SIDEBAR_W + 24, 88, 1008, 294, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl, Alt y Shift valen solos)", SIDEBAR_W + 44, 104, 980, 128);
+                draw_hline(hdc, SIDEBAR_W + 44, 988, 132, C_BORDER_SUBTLE, 1);
+
+                for (slot, (title, key_str)) in [
+                    ("Escanear / valorar (modo activo)", &hk.scan),
+                    ("Actualizar precios (poe.ninja)", &hk.refresh),
+                    ("Buscar actualización (GitHub)", &hk.update),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let (bl, bt, br, bb) = HOTKEY_CHANGE_RECTS[slot];
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(C_TEXT));
+                    draw_text_line(hdc, title, SIDEBAR_W + 44, bt, 480, bb);
+
+                    draw_round_box(hdc, 486, bt + 1, 600, bb - 1, 6, C_INPUT, C_BORDER);
+                    SelectObject(hdc, font_bold);
+                    SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                    draw_text_centered(hdc, key_str, 490, bt + 1, 596, bb - 1);
+
+                    let is_cap = capturing_slot == Some(slot);
+                    let is_hov = hover == Some(10 + slot);
+                    draw_round_box(
+                        hdc,
+                        bl,
+                        bt,
+                        br,
+                        bb,
+                        7,
+                        if is_cap { C_GOLD_FILL } else if is_hov { C_ROW_HOV } else { C_INPUT },
+                        if is_cap || is_hov { C_GOLD } else { C_BORDER },
+                    );
+                    SetTextColor(hdc, rgb(if is_cap { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+                    draw_text_centered(hdc, if is_cap { "Pulsa tecla… (Esc)" } else { "Cambiar tecla" }, bl + 4, bt, br - 4, bb);
+                }
+
+                let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
+                draw_round_box(hdc, rl, rt, rr, rb, 7, if hover == Some(20) { C_GOLD_FILL } else { C_INPUT }, if hover == Some(20) { C_GOLD } else { C_BORDER });
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(if hover == Some(20) { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+                draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
+
+                // Account & public stash card
+                draw_round_box(hdc, SIDEBAR_W + 24, 310, 1008, 480, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_JADE_BRIGHT));
+                draw_text_line(hdc, "Cuenta y pestaña pública (Trade 2)", SIDEBAR_W + 44, 322, 980, 342);
+
+                for (f_idx, label, rect, val, placeholder) in [
+                    (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
+                    (1usize, "Pestaña pública", FIELD_TAB_RECT, &tab_val, "Vacío = todas públicas"),
+                ] {
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(C_TEXT));
+                    draw_text_line(hdc, label, SIDEBAR_W + 44, rect.1, rect.0 - 10, rect.3);
+                    let is_ed = editing_field == Some(f_idx);
+                    draw_round_box(
+                        hdc,
+                        rect.0,
+                        rect.1,
+                        rect.2,
+                        rect.3,
+                        6,
+                        if is_ed { C_JADE_FILL } else { C_INPUT },
+                        if is_ed { C_JADE } else if hover == Some(40 + f_idx) { C_GOLD } else { C_BORDER },
+                    );
+                    let disp = if val.is_empty() && !is_ed {
+                        placeholder.to_string()
+                    } else if is_ed {
+                        format!("{val}|")
+                    } else {
+                        val.clone()
+                    };
+                    SetTextColor(hdc, rgb(if val.is_empty() && !is_ed { C_TEXT_FAINT } else if is_ed { C_JADE_BRIGHT } else { C_TEXT }));
+                    draw_text_line(hdc, &disp, rect.0 + 12, rect.1, rect.2 - 12, rect.3);
+                }
+
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Clic para editar (admite Ctrl+V y Enter). Se guarda automáticamente en config.json.", SIDEBAR_W + 44, 444, 980, 466);
             }
         }
     }
 
-    // Quiet two-sided footer
+    // Quiet bottom status footer
+    draw_hline(hdc, SIDEBAR_W + 1, cw, ch - 28, C_BORDER_SUBTLE, 1);
     SelectObject(hdc, font_small);
     SetTextColor(hdc, rgb(C_TEXT_FAINT));
-    draw_text_line(hdc, "PoE 2 en Ventana sin bordes", 20, ch - 30, 260, ch - 8);
-    draw_text_right(hdc, "Ctrl+Shift+Q para salir  |  AlbertoBeCi/RunePOE2", 260, ch - 30, cw - 20, ch - 8);
+    draw_text_line(hdc, "PoE 2 en Ventana sin bordes", SIDEBAR_W + 24, ch - 26, 520, ch - 2);
+    draw_text_right(hdc, "Ctrl+Shift+Q salir  |  AlbertoBeCi/RunePOE2", 520, ch - 26, cw - 20, ch - 2);
 
     SelectObject(hdc, old_font);
     let _ = DeleteObject(font_brand);
+    let _ = DeleteObject(font_h1);
+    let _ = DeleteObject(font_h2);
+    let _ = DeleteObject(font_kpi);
     let _ = DeleteObject(font_bold);
     let _ = DeleteObject(font_body);
     let _ = DeleteObject(font_small);
