@@ -291,7 +291,7 @@ fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f3
 
     for ry in 0..CROP_HI_H {
         for rx in 0..CROP_HI_W {
-            let (r, g, b) = if exact_1to1 {
+            let val = if exact_1to1 {
                 let (r0, g0, b0) = px_rgb(
                     bgra,
                     w,
@@ -299,26 +299,36 @@ fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f3
                     base_x as i32 + rx as i32,
                     base_y as i32 + ry as i32,
                 );
-                (r0 as f32, g0 as f32, b0 as f32)
+                let (r, g, b) = (r0 as f32, g0 as f32, b0 as f32);
+                let lum = (r + g + b) / 3.0;
+                let sp = r.max(g).max(b) - r.min(g).min(b);
+                ((lum - 125.0 - sp * 1.15) / 100.0).clamp(0.0, 1.0)
             } else if use_box {
                 let iy0 = (base_y + ry as f32 * scale).floor() as i32;
                 let iy1 = (base_y + (ry + 1) as f32 * scale).round().max(iy0 as f32 + 1.0) as i32;
                 let ix0 = (base_x + rx as f32 * scale).floor() as i32;
                 let ix1 = (base_x + (rx + 1) as f32 * scale).round().max(ix0 as f32 + 1.0) as i32;
-                let (mut sr, mut sg, mut sb, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                // Blend 0.75*max + 0.25*mean in whiteness space so 1px horizontal strokes
+                // (like the bottom bar of '2') never get sliced in half at sub-pixel offsets.
+                let (mut sum, mut max_v, mut cnt) = (0.0f32, 0.0f32, 0.0f32);
                 for y in iy0..iy1 {
                     for x in ix0..ix1 {
                         let (r0, g0, b0) = px_rgb(bgra, w, h, x, y);
-                        sr += r0 as f32;
-                        sg += g0 as f32;
-                        sb += b0 as f32;
+                        let (r, g, b) = (r0 as f32, g0 as f32, b0 as f32);
+                        let lum = (r + g + b) / 3.0;
+                        let sp = r.max(g).max(b) - r.min(g).min(b);
+                        let wv = ((lum - 125.0 - sp * 1.15) / 100.0).clamp(0.0, 1.0);
+                        sum += wv;
+                        if wv > max_v {
+                            max_v = wv;
+                        }
                         cnt += 1.0;
                     }
                 }
                 if cnt > 0.0 {
-                    (sr / cnt, sg / cnt, sb / cnt)
+                    max_v * 0.35 + (sum / cnt) * 0.65
                 } else {
-                    (0.0, 0.0, 0.0)
+                    0.0
                 }
             } else {
                 let sy = base_y + (ry as f32) * scale;
@@ -336,12 +346,16 @@ fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f3
                     let bot = c as f32 + (d as f32 - c as f32) * fx;
                     top + (bot - top) * fy
                 };
-                (lerp(r00, r10, r01, r11), lerp(g00, g10, g01, g11), lerp(b00, b10, b01, b11))
+                let (r, g, b) = (
+                    lerp(r00, r10, r01, r11),
+                    lerp(g00, g10, g01, g11),
+                    lerp(b00, b10, b01, b11),
+                );
+                let lum = (r + g + b) / 3.0;
+                let sp = r.max(g).max(b) - r.min(g).min(b);
+                ((lum - 125.0 - sp * 1.15) / 100.0).clamp(0.0, 1.0)
             };
-            let lum = (r + g + b) / 3.0;
-            let sp = r.max(g).max(b) - r.min(g).min(b);
-            // Stronger saturation penalty erases pale-ivory/gold crystal glare while keeping pure-white Fontin digits crisp
-            out[ry * CROP_HI_W + rx] = ((lum - 125.0 - sp * 1.15) / 100.0).clamp(0.0, 1.0);
+            out[ry * CROP_HI_W + rx] = val;
         }
     }
     out
@@ -397,12 +411,12 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                 }
                 let sc = ncc_digit_hi(&map, x, y, tw, th, tpl);
                 if sc >= 0.56 {
-                    // Prevent bright crystal spikes on the right side of Essences from matching as a stray '1'
-                    if ch == b'1' && x >= 6 && x + tw < CROP_HI_W {
+                    // Reject stray '1' matches caused by bright crystal glare or adjacent digit rims
+                    if ch == b'1' && x + tw < CROP_HI_W {
                         let right_bright: usize = (y..(y + th))
                             .filter(|&ry| map[ry * CROP_HI_W + (x + tw)] > 0.45)
                             .count();
-                        if right_bright >= th / 2 || sc < 0.76 {
+                        if right_bright >= th / 2 || sc < 0.78 {
                             continue;
                         }
                     }
@@ -412,22 +426,22 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                     //   6 <-> 5/3 (lower-left closed loop belongs to 6)
                     let mut final_ch = ch;
                     if ch == b'7' || ch == b'2' {
-                        let has_bottom_right_bar = (y + th - 2..(y + th + 1).min(CROP_HI_H)).any(|ry| {
+                        let has_bottom_right_bar = (y + th - 2..(y + th + 2).min(CROP_HI_H)).any(|ry| {
                             let right_cnt = ((x + tw / 2)..(x + tw + 1).min(CROP_HI_W))
-                                .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.45)
+                                .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.28)
                                 .count();
                             right_cnt >= 2
                         });
                         if has_bottom_right_bar {
                             final_ch = b'2';
                         } else if ch == b'2' {
-                            let has_full_bot = (y + th - 2..(y + th + 1).min(CROP_HI_H)).any(|ry| {
+                            let has_any_bot = (y + th - 2..(y + th + 2).min(CROP_HI_H)).any(|ry| {
                                 (x..(x + tw + 1).min(CROP_HI_W))
-                                    .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.45)
+                                    .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.25)
                                     .count()
-                                    >= 4
+                                    >= 2
                             });
-                            if !has_full_bot {
+                            if !has_any_bot {
                                 final_ch = b'7';
                             }
                         }
