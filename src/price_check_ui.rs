@@ -106,6 +106,7 @@ impl Default for PopupState {
 enum HitAction {
     Close,
     OpenBrowser,
+    RefreshTop,
     RefreshSearch,
     CopyPrice,
     ToggleBase,
@@ -754,7 +755,7 @@ unsafe fn paint_popup(hwnd: HWND) {
     let ref_r = (cw - 62, 10, cw - 38, 34);
     let open_r = (cw - 146, 10, cw - 66, 34);
     hits.push((close_r, HitAction::Close));
-    hits.push((ref_r, HitAction::RefreshSearch));
+    hits.push((ref_r, HitAction::RefreshTop));
 
     draw_round(
         hdc,
@@ -771,7 +772,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         hdc,
         ref_r,
         6,
-        if hover == Some(HitAction::RefreshSearch) { p.row_hov } else { p.card },
+        if hover == Some(HitAction::RefreshTop) { p.row_hov } else { p.card },
         p.border,
     );
     draw_text(hdc, "↻", ref_r, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
@@ -1933,7 +1934,7 @@ unsafe fn execute_hit_action(hwnd: HWND, action: HitAction, from_gamepad: bool) 
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
                 }
-                HitAction::RefreshSearch => {
+                HitAction::RefreshTop | HitAction::RefreshSearch => {
                     hide_preview_window();
                     trigger_search = true;
                 }
