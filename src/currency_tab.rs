@@ -53,9 +53,9 @@ pub const CURRENCY_SLOTS: &[CurrencySlot] = &[
     CurrencySlot { name: "Orb of Alchemy", nx: 0.228, ny: 0.126 },
     CurrencySlot { name: "Vaal Orb", nx: 0.287, ny: 0.126 },
     CurrencySlot { name: "Orb of Annulment", nx: 0.346, ny: 0.126 },
-    CurrencySlot { name: "Divine Orb", nx: 0.228, ny: 0.189 },
+    CurrencySlot { name: "Orb of Chance", nx: 0.228, ny: 0.189 },
     CurrencySlot { name: "Fracturing Orb", nx: 0.287, ny: 0.189 },
-    CurrencySlot { name: "Orb of Chance", nx: 0.346, ny: 0.189 },
+    CurrencySlot { name: "Divine Orb", nx: 0.346, ny: 0.189 },
     // Center-mid: 2 chase orbs above crafting bench
     CurrencySlot { name: "Mirror of Kalandra", nx: 0.257, ny: 0.251 },
     CurrencySlot { name: "Hinekora's Lock", nx: 0.316, ny: 0.251 },
@@ -754,8 +754,8 @@ mod tests {
         assert_eq!(find("Chaos Orb"), Some(169));
         assert_eq!(find("Orb of Alchemy"), Some(74));
         assert_eq!(find("Vaal Orb"), Some(51));
-        assert_eq!(find("Divine Orb"), Some(2));
-        assert_eq!(find("Orb of Chance"), Some(27));
+        assert_eq!(find("Orb of Chance"), Some(2));
+        assert_eq!(find("Divine Orb"), Some(27));
         assert_eq!(find("Lesser Jeweller's Orb"), Some(302));
         assert_eq!(find("Greater Jeweller's Orb"), Some(29));
         assert_eq!(find("Perfect Jeweller's Orb"), Some(6));
@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(find("Chaos Orb"), Some(40));
         assert_eq!(find("Orb of Alchemy"), Some(123));
         assert_eq!(find("Vaal Orb"), Some(52));
-        assert_eq!(find("Divine Orb"), Some(3));
+        assert_eq!(find("Orb of Chance"), Some(3));
         assert_eq!(find("Lesser Jeweller's Orb"), Some(90));
         assert_eq!(find("Greater Jeweller's Orb"), Some(8));
         assert_eq!(find("Perfect Jeweller's Orb"), Some(1));
