@@ -465,57 +465,134 @@ fn detect_doors_two_wall(
     doors
 }
 
-fn refine_atziri_center(bgra: &[u8], w: u32, h: u32) -> (i32, i32) {
+fn find_temple_console_center(bgra: &[u8], w: u32, h: u32, ocr_lines: &[OcrLine]) -> Option<(f32, f32)> {
     let wf = w as f32;
     let hf = h as f32;
-    let x_start = (wf * 0.45) as i32;
-    let x_end = (wf * 0.92) as i32;
-    let y_start = (hf * 0.15) as i32;
-    let y_end = (hf * 0.36) as i32;
+    if let Some(l) = ocr_lines.iter().find(|l| {
+        if (l.y as f32) > hf * 0.16 || (l.x as f32) > wf * 0.72 {
+            return false;
+        }
+        let low = l.text.trim().to_lowercase();
+        !low.contains("mods")
+            && (low.contains("temple console")
+                || low.contains("console")
+                || low.contains("consol")
+                || (low.contains("temple") && low.len() <= 24)
+                || jaro_winkler(&low, "temple console") >= 0.72)
+    }) {
+        return Some((
+            l.x as f32 + l.width as f32 * 0.5,
+            l.y as f32 + l.height as f32 * 0.5,
+        ));
+    }
 
-    let mut best_x = 0i32;
-    let mut best_y = 0i32;
+    // Visual fallback: locate the horizontal bright-gold "TEMPLE CONSOLE" plaque near the top
+    let y0 = (hf * 0.012) as i32;
+    let y1 = (hf * 0.10) as i32;
+    let x0 = (wf * 0.25) as i32;
+    let x1 = (wf * 0.75) as i32;
+    let mut best_y = -1i32;
+    let mut best_cnt = 0usize;
+    let mut best_min_x = 0i32;
+    let mut best_max_x = 0i32;
+    for y in y0..=y1 {
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut cnt = 0usize;
+        let mut x = x0;
+        while x <= x1 {
+            let (r, g, b) = px_rgb(bgra, w, h, x, y);
+            if r > 140 && g > 115 && b < 110 && r.saturating_sub(b) > 65 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                cnt += 1;
+            }
+            x += 2;
+        }
+        if cnt > best_cnt {
+            best_cnt = cnt;
+            best_y = y;
+            best_min_x = min_x;
+            best_max_x = max_x;
+        }
+    }
+    if best_cnt >= 14 && (best_max_x - best_min_x) >= (0.08 * hf) as i32 {
+        return Some(((best_min_x + best_max_x) as f32 * 0.5, best_y as f32));
+    }
+    None
+}
+
+fn refine_atziri_center(bgra: &[u8], w: u32, h: u32, ocr_lines: &[OcrLine]) -> (i32, i32) {
+    let wf = w as f32;
+    let hf = h as f32;
+
+    // Anchor relative to the "TEMPLE CONSOLE" header when OCR detects it.
+    // On every aspect ratio (16:9, 21:9, cropped, shifted, windowed), Atziri's protruding
+    // alcove (9,4) sits at a fixed offset from the header center:
+    //   dx ≈ +0.235 * H,  dy ≈ +0.242 * H (y ≈ 0.276 * H on uncropped frames).
+    // Narrowing the search box prevents bright silver icons at the top peak (8,8)
+    // or hovering mouse cursors near Atziri from hijacking the entire 9x9 grid.
+    let (exp_x, exp_y) = if let Some((cx, cy)) = find_temple_console_center(bgra, w, h, ocr_lines) {
+        (cx + 0.235 * hf, cy + 0.242 * hf)
+    } else {
+        (wf * 0.5 + 0.235 * hf, 0.2755 * hf)
+    };
+
+    let rx = (0.042 * hf).round().max(20.0) as i32;
+    let ry = (0.038 * hf).round().max(18.0) as i32;
+    let x_start = (exp_x as i32 - rx).clamp(0, w as i32 - 1);
+    let x_end = (exp_x as i32 + rx).clamp(x_start, w as i32 - 1);
+    let y_start = (exp_y as i32 - ry).clamp(0, h as i32 - 1);
+    let y_end = (exp_y as i32 + ry).clamp(y_start, h as i32 - 1);
+
+    let box_rad = (0.019 * hf).round().max(10.0) as i32;
+    let sample_step = (hf / 450.0).round().max(1.0) as i32;
+    let scan_step = (hf / 180.0).round().max(2.0) as i32;
+
+    let mut best_x = exp_x.round() as i32;
+    let mut best_y = exp_y.round() as i32;
     let mut best_score = 0u32;
 
     let mut y = y_start;
     while y <= y_end {
         let mut x = x_start;
         while x <= x_end {
-            let score = count_silver_box(bgra, w, h, x, y, 16, 2);
+            let score = count_silver_box(bgra, w, h, x, y, box_rad, sample_step);
             if score > best_score {
                 best_score = score;
                 best_x = x;
                 best_y = y;
             }
-            x += 8;
+            x += scan_step;
         }
-        y += 8;
+        y += scan_step;
     }
 
-    if best_score >= 12 {
+    let c_rad = (0.030 * hf).round().max(14.0) as i32;
+    if best_score >= 6 {
         let mut sum_x = 0i64;
         let mut sum_y = 0i64;
         let mut count = 0i64;
-        let mut dy = -26;
-        while dy <= 26 {
-            let mut dx = -26;
-            while dx <= 26 {
+        let mut dy = -c_rad;
+        while dy <= c_rad {
+            let mut dx = -c_rad;
+            while dx <= c_rad {
                 let (r, g, b) = px_rgb(bgra, w, h, best_x + dx, best_y + dy);
                 if r > 120 && g > 120 && b > 120 && r.abs_diff(b) < 25 {
                     sum_x += (best_x + dx) as i64;
                     sum_y += (best_y + dy) as i64;
                     count += 1;
                 }
-                dx += 2;
+                dx += sample_step;
             }
-            dy += 2;
+            dy += sample_step;
         }
-        if count >= 8 {
+        if count >= 6 {
             return ((sum_x / count) as i32, (sum_y / count) as i32);
         }
     }
 
-    ((wf * 0.5 + 0.5595 * hf).round() as i32, (0.2753 * hf).round() as i32)
+    (exp_x.round() as i32, exp_y.round() as i32)
 }
 
 pub fn analyze_temple_bgra(
@@ -530,7 +607,7 @@ pub fn analyze_temple_bgra(
     let hf = height as f32;
     let sx = 0.0486 * hf;
     let sy = 0.0414 * hf;
-    let (atziri_x, atziri_y) = refine_atziri_center(bgra, width, height);
+    let (atziri_x, atziri_y) = refine_atziri_center(bgra, width, height, ocr_lines);
 
     let mut grid = [[TempleTile::default(); 9]; 9];
     for u in 0..9usize {
@@ -806,6 +883,49 @@ mod tests {
                 plan.route_points.len() >= 2,
                 "{label}: expected >= 2 route_points, got {}",
                 plan.route_points.len()
+            );
+        }
+    }
+
+    #[test]
+    fn test_temple_atziri_anchor_ignores_top_peak_and_cursor() {
+        let new_bug = Path::new(
+            r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1798452707600_00c6def2.jpg",
+        );
+        if new_bug.exists() {
+            let plan = analyze_temple_file(new_bug).expect("new_bug analyze failed");
+            println!(
+                "new_bug: atziri=({}, {}), rem={}, steps={}",
+                plan.atziri_x,
+                plan.atziri_y,
+                plan.remaining_steps_to_atziri,
+                plan.steps.len()
+            );
+            assert!(
+                (plan.atziri_x - 628).abs() <= 14 && (plan.atziri_y - 157).abs() <= 14,
+                "new_bug: expected Atziri near (628, 157), got ({}, {})",
+                plan.atziri_x,
+                plan.atziri_y
+            );
+        }
+
+        let royal = Path::new(
+            r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1798417637902_a92c3367.jpg",
+        );
+        if royal.exists() {
+            let plan = analyze_temple_file(royal).expect("royal_access analyze failed");
+            println!(
+                "royal_access: atziri=({}, {}), rem={}, steps={}",
+                plan.atziri_x,
+                plan.atziri_y,
+                plan.remaining_steps_to_atziri,
+                plan.steps.len()
+            );
+            assert!(
+                (plan.atziri_x - 970).abs() <= 16 && (plan.atziri_y - 239).abs() <= 16,
+                "royal_access: expected Atziri near (970, 239), got ({}, {})",
+                plan.atziri_x,
+                plan.atziri_y
             );
         }
     }
