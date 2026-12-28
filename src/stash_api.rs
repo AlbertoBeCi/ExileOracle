@@ -479,21 +479,16 @@ fn build_client() -> Result<Client, String> {
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))
 }
 
-fn post_search_filtered(
-    client: &Client,
-    league: &str,
-    account_name: &str,
-    order: &str,
-    sale_type: Option<&str>,
-    category: Option<&str>,
-) -> Result<(SearchResponse, u64), String> {
-    let url = format!(
-        "https://www.pathofexile.com/api/trade2/search/poe2/{}",
-        url_encode(league)
-    );
-    let payload = SearchPayload {
+fn build_search_payload<'a>(
+    account_name: &'a str,
+    order: &'a str,
+    status: &'a str,
+    sale_type: Option<&'a str>,
+    category: Option<&'a str>,
+) -> SearchPayload<'a> {
+    SearchPayload {
         query: SearchQuery {
-            status: OptionValue { option: "any" },
+            status: OptionValue { option: status },
             filters: SearchFilters {
                 trade_filters: TradeFiltersWrap {
                     filters: TradeFiltersInner {
@@ -511,7 +506,23 @@ fn post_search_filtered(
             },
         },
         sort: SearchSort { indexed: order },
-    };
+    }
+}
+
+fn post_search_filtered(
+    client: &Client,
+    league: &str,
+    account_name: &str,
+    order: &str,
+    status: &str,
+    sale_type: Option<&str>,
+    category: Option<&str>,
+) -> Result<(SearchResponse, u64), String> {
+    let url = format!(
+        "https://www.pathofexile.com/api/trade2/search/poe2/{}",
+        url_encode(league)
+    );
+    let payload = build_search_payload(account_name, order, status, sale_type, category);
 
     let resp = client
         .post(&url)
@@ -555,7 +566,7 @@ fn post_search(
     account_name: &str,
     order: &str,
 ) -> Result<(SearchResponse, u64), String> {
-    post_search_filtered(client, league, account_name, order, Some("unpriced"), None)
+    post_search_filtered(client, league, account_name, order, "any", Some("unpriced"), None)
 }
 
 fn is_ange_merchant_listing(listing: &FetchListing) -> bool {
@@ -735,9 +746,30 @@ where
         ));
     }
     let client = build_client()?;
-    on_progress("Consultando todas las pestañas públicas…".to_string());
+    on_progress("Consultando pestañas públicas (sin Ange)…".to_string());
 
-    let (first, first_wait) = post_search_filtered(&client, league, acct, "desc", None, None)?;
+    // Query "online" + sale_type "any" first:
+    // - sale_type "any" includes BOTH unpriced and priced regular public stash tabs
+    //   (omitting sale_type defaults to Buyout/Fixed Price only in PoE 2 Trade 2!).
+    // - status "online" excludes Ange Merchant Tabs (Instant Buyout) at the server level
+    //   so they never consume our 50-item search quota.
+    // If the player is offline (0 results), fall back to status "any" + sale_type "any"
+    // while parse_fetch_entries still strips any Ange listing (listing.fee.is_some()).
+    let mut search_status = "online";
+    let (mut first, mut first_wait) =
+        post_search_filtered(&client, league, acct, "desc", search_status, Some("any"), None)?;
+    if first.result.is_empty() {
+        if first_wait > 0 {
+            thread::sleep(Duration::from_secs(first_wait.min(6)));
+        } else {
+            thread::sleep(Duration::from_millis(600));
+        }
+        search_status = "any";
+        let (fb, fb_wait) =
+            post_search_filtered(&client, league, acct, "desc", search_status, Some("any"), None)?;
+        first = fb;
+        first_wait = fb_wait;
+    }
     let total_all = first.total;
     if first.result.is_empty() {
         return Ok(value_entries_with_exclusions(
@@ -820,7 +852,15 @@ where
             thread::sleep(Duration::from_millis(900));
         }
         if total_all <= 100 {
-            let (oldest, _) = post_search_filtered(&client, league, acct, "asc", None, None)?;
+            let (oldest, _) = post_search_filtered(
+                &client,
+                league,
+                acct,
+                "asc",
+                search_status,
+                Some("any"),
+                None,
+            )?;
             fetch_unique(
                 &oldest.id,
                 oldest.result,
@@ -852,7 +892,15 @@ where
                 ));
                 let mut search_attempt = 0u8;
                 let (resp_desc, wait_d) = loop {
-                    match post_search_filtered(&client, league, acct, "desc", None, Some(cat_id)) {
+                    match post_search_filtered(
+                        &client,
+                        league,
+                        acct,
+                        "desc",
+                        search_status,
+                        Some("any"),
+                        Some(cat_id),
+                    ) {
                         Ok(ok) => break ok,
                         Err(e) if e.contains("429") && search_attempt < 2 => {
                             search_attempt += 1;
@@ -887,9 +935,15 @@ where
                     if cat_total > 50 {
                         let pause = if wait_d > 0 { wait_d.min(12) } else { 2 };
                         thread::sleep(Duration::from_secs(pause));
-                        if let Ok((resp_asc, _)) =
-                            post_search_filtered(&client, league, acct, "asc", None, Some(cat_id))
-                        {
+                        if let Ok((resp_asc, _)) = post_search_filtered(
+                            &client,
+                            league,
+                            acct,
+                            "asc",
+                            search_status,
+                            Some("any"),
+                            Some(cat_id),
+                        ) {
                             fetch_unique(
                                 &resp_asc.id,
                                 resp_asc.result,
@@ -1268,5 +1322,13 @@ mod tests {
         assert_eq!(entries[0].listing_id, "regular_1");
         assert_eq!(entries[0].stash_name, "Venta");
         assert_eq!(entries[0].stack_size, 3);
+    }
+
+    #[test]
+    fn test_search_payload_includes_explicit_sale_type_any_and_online() {
+        let p = build_search_payload("Player#1234", "desc", "online", Some("any"), None);
+        let json = serde_json::to_string(&p).expect("serialize payload");
+        assert!(json.contains(r#""status":{"option":"online"}"#));
+        assert!(json.contains(r#""sale_type":{"option":"any"}"#));
     }
 }
