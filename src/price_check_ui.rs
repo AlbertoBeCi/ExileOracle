@@ -846,6 +846,9 @@ unsafe fn paint_popup(hwnd: HWND) {
     if item.mutated {
         sub.push_str(" · VAAL CULTIVATED");
     }
+    if item.exceptional {
+        sub.push_str(" · EXCEPTIONAL");
+    }
     if item.corrupted {
         sub.push_str(" · CORRUPTED");
     }

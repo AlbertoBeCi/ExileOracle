@@ -392,6 +392,7 @@ pub struct ParsedItem {
     pub unidentified: bool,
     pub corrupted: bool,
     pub mutated: bool,
+    pub exceptional: bool,
     pub phys_dps: Option<f64>,
     pub ele_dps: Option<f64>,
     pub total_dps: Option<f64>,
@@ -911,6 +912,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut item_class = String::new();
     let mut rarity = ItemRarity::Other;
     let mut header_names: Vec<String> = Vec::new();
+    let mut exceptional = false;
     for &line in &sections[0] {
         if let Some(rest) = line.strip_prefix("Item Class:") {
             item_class = rest.trim().to_string();
@@ -925,6 +927,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 _ => ItemRarity::Other,
             };
         } else {
+            if line.trim().starts_with("Exceptional ") {
+                exceptional = true;
+            }
             header_names.push(clean_superior(line));
         }
     }
@@ -1299,16 +1304,17 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         unidentified,
         corrupted,
         mutated,
+        exceptional,
         phys_dps,
         ele_dps,
         total_dps,
         armour,
         evasion,
         energy_shield,
-        filter_base: rarity == ItemRarity::Unique || unidentified,
+        filter_base: rarity == ItemRarity::Unique || unidentified || exceptional,
         filter_ilvl: false,
-        filter_sockets: false,
-        filter_quality: false,
+        filter_sockets: exceptional && rune_sockets.map_or(false, |s| s >= 2),
+        filter_quality: exceptional && quality.map_or(false, |q| q > 20),
         filter_dps: total_dps.is_some() && rarity == ItemRarity::Rare,
         filter_armour: armour.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
         filter_evasion: evasion.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
@@ -2839,13 +2845,16 @@ Sockets: S S
 --------
 Item Level: 82";
 
-        let mut item = parse_poe2_clipboard(clip).expect("parsed exceptional helmet");
+        let item = parse_poe2_clipboard(clip).expect("parsed exceptional helmet");
         assert_eq!(item.base_type, "Divine Crown");
         assert_eq!(item.rune_sockets, Some(2));
-        item.filter_base = true;
+        assert!(item.exceptional);
+        assert!(item.filter_base);
+        assert!(item.filter_sockets);
         let payload = build_item_search_payload(&item, SearchOptions::default());
         let s = serde_json::to_string(&payload).unwrap();
         assert!(s.contains(r#""type":"Divine Crown""#));
+        assert!(s.contains(r#""rune_sockets":{"min":2}"#));
         assert!(!s.contains("Exceptional Divine Crown"));
     }
 }
