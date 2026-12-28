@@ -492,7 +492,9 @@ pub fn strip_roll_ranges(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Parses `{ Prefix Modifier "Rapturous" (Tier: 2) — Life }` -> `Some((ModKind::Explicit, Some("P2")))`
+/// Parses `{ Prefix Modifier "Rapturous" (Tier: 2) — Life }`,
+/// `{ Corruption Enhancement — Damage, Elemental, Fire }`,
+/// `{ Vaal Unique Modifier — Damage, Physical, Attack, Ailment }`, etc.
 fn parse_advanced_mod_header(line: &str) -> Option<(ModKind, Option<String>)> {
     let t = line.trim();
     if !(t.starts_with('{') && t.ends_with('}')) {
@@ -500,14 +502,17 @@ fn parse_advanced_mod_header(line: &str) -> Option<(ModKind, Option<String>)> {
     }
     let low = t.to_ascii_lowercase();
     let tier_num = low.find("tier:").and_then(|pos| parse_first_u32(&low[pos + 5..]));
+    if low.contains("corruption enhancement") || low.contains("enchant") {
+        return Some((ModKind::Enchant, Some("ENC".to_string())));
+    }
+    if low.contains("vaal unique modifier") || low.contains("mutated modifier") {
+        return Some((ModKind::Explicit, Some("VAL".to_string())));
+    }
     if low.contains("implicit modifier") {
         return Some((ModKind::Implicit, Some("IMP".to_string())));
     }
     if low.contains("rune modifier") || low.contains("augment modifier") {
         return Some((ModKind::Rune, Some("RUN".to_string())));
-    }
-    if low.contains("enchant") {
-        return Some((ModKind::Enchant, Some("ENC".to_string())));
     }
     if low.contains("fractured") {
         let lbl = tier_num.map(|n| format!("F{n}"));
@@ -528,6 +533,9 @@ fn parse_advanced_mod_header(line: &str) -> Option<(ModKind, Option<String>)> {
     if low.contains("crafted") {
         return Some((ModKind::Crafted, Some("CRF".to_string())));
     }
+    if low.contains("unique modifier") {
+        return Some((ModKind::Explicit, None));
+    }
     Some((ModKind::Explicit, tier_num.map(|n| format!("T{n}"))))
 }
 
@@ -545,6 +553,8 @@ pub fn normalize_mod_template(raw: &str) -> String {
         "(desecrated)",
         "(augmented)",
         "(mutated)",
+        "— unscalable value",
+        "- unscalable value",
     ] {
         if let Some(pos) = s.to_ascii_lowercase().rfind(tag) {
             s.truncate(pos);
@@ -984,6 +994,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             let low = line.to_ascii_lowercase();
             let line_is_mutated = low.contains("(mutated)")
                 || low.contains("mutated modifier")
+                || low.contains("vaal unique modifier")
                 || low.contains("cultivated");
             if line_is_mutated {
                 mutated = true;
@@ -1046,8 +1057,11 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                     v
                 }
             });
+            let is_vaal_mod = tier_label.as_deref() == Some("VAL");
             let is_unique_special = rarity == ItemRarity::Unique
-                && (matches!(kind, ModKind::Enchant | ModKind::Skill) || line_is_mutated);
+                && (matches!(kind, ModKind::Enchant | ModKind::Skill)
+                    || line_is_mutated
+                    || is_vaal_mod);
             let is_primary =
                 is_unique_special || (rarity == ItemRarity::Rare && is_high_value_template(&template) && kind != ModKind::Rune);
             mods.push(ParsedMod {
@@ -1554,8 +1568,9 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         filters.insert("misc_filters".into(), json!({ "filters": misc_inner }));
     }
 
-    // Trade filters (Currency + Indexed Time)
+    // Trade filters (Currency + Indexed Time + Collapse listings by account like Exiled Exchange 2)
     let mut trade_inner = serde_json::Map::new();
+    trade_inner.insert("collapse".into(), json!({ "option": "true" }));
     if let Some(cur_opt) = opts.currency.api_option() {
         trade_inner.insert("price".into(), json!({ "option": cur_opt }));
     }
@@ -2513,25 +2528,40 @@ Corrupted";
 
     #[test]
     fn test_vaal_gloves_atziri_auto_enables_enchant_skill_and_mutated_mod() {
+        // Exact real PoE 2 Ctrl+C clipboard from Atziri's Acuity (Cultivated Vaal Unique)
         let clip = "\
 Item Class: Gloves
 Rarity: Unique
 Atziri's Acuity
 Moulded Mitts
 --------
-Vaal Gloves: Item Level: 73
-Armour: 241
+Armour: 241 (augmented)
 --------
 Requires: Level 33, 42 Str
 --------
+Sockets: S 
+--------
+Item Level: 73
+--------
+{ Corruption Enhancement — Damage, Elemental, Fire }
 Damage Penetrates 13(10-15)% Fire Resistance
 --------
 Grants Skill: Level 16 Herald of the Royal Queen
 --------
+{ Unique Modifier — Armour }
 171(150-200)% increased Armour
+{ Unique Modifier — Life }
 +119(100-150) to maximum Life
+{ Unique Modifier — Life, Physical, Attack }
 Leech 10% of Physical Attack Damage as Life
+{ Unique Modifier }
+10% of Physical damage dealt by your Hits causes Blood Loss — Unscalable Value
+{ Vaal Unique Modifier — Damage, Physical, Attack, Ailment }
 39(30-50)% increased Magnitude of Bleeding you inflict
+--------
+\"The heart is the herald. 
+It will tell me when it is best to strike.\"
+- Atziri, Queen of the Vaal
 --------
 Corrupted";
 
@@ -2540,12 +2570,17 @@ Corrupted";
         assert!(item.filter_mutated);
         assert_eq!(item.filter_corrupted, CorruptedFilter::Yes);
         assert_eq!(item.ilvl, Some(73));
+        assert_eq!(item.rune_sockets, Some(1));
 
-        // First 3 mods at the top must be the auto-enabled Enchant, Skill, and Vaal mutated roll!
+        // First 3 mods at the top must be the auto-enabled Enchant (Corruption Enhancement),
+        // Skill (Herald of the Royal Queen), and Vaal Unique Modifier (Bleeding Magnitude)!
         let enabled: Vec<&ParsedMod> = item.mods.iter().filter(|m| m.enabled).collect();
         assert_eq!(enabled.len(), 3, "expected 3 auto-enabled special mods, got {enabled:?}");
         assert_eq!(enabled[0].kind, ModKind::Enchant);
+        assert_eq!(enabled[0].tier_label.as_deref(), Some("ENC"));
         assert_eq!(enabled[1].kind, ModKind::Skill);
+        assert_eq!(enabled[1].tier_label.as_deref(), Some("SKL"));
+        assert_eq!(enabled[2].tier_label.as_deref(), Some("VAL"));
         assert!(enabled[2].template.contains("magnitude of bleeding"));
     }
 }
