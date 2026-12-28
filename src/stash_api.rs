@@ -129,6 +129,8 @@ pub struct StashValuation {
     pub rare_count: usize,
     pub total_account_unpriced: usize,
     pub truncated: bool,
+    /// Optional screen-space badges `(cx, cy, label)` for private fixed-layout tabs (e.g. Currency).
+    pub tab_badges: Vec<(i32, i32, String)>,
 }
 
 impl StashValuation {
@@ -357,6 +359,7 @@ pub fn value_entries(
         rare_count,
         total_account_unpriced,
         truncated,
+        tab_badges: Vec::new(),
     }
 }
 

@@ -375,6 +375,11 @@ unsafe fn reposition_and_show(hwnd: HWND) {
     if let Some(val) = stash_opt {
         let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
         let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
+        if !val.tab_badges.is_empty() {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, screen_w, screen_h, SWP_NOACTIVATE);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            return;
+        }
         let ov_w = 464;
         let visible_rows = val.items.len().min(12) as i32;
         let total_h = if visible_rows == 0 {
@@ -837,8 +842,18 @@ unsafe fn paint_stash_overlay(
     client: &RECT,
     val: &StashValuation,
 ) {
-    let w = (client.right - client.left).max(320);
-    let h = (client.bottom - client.top).max(100);
+    let full_w = (client.right - client.left).max(320);
+    let full_h = (client.bottom - client.top).max(100);
+    let fullscreen = !val.tab_badges.is_empty();
+    let w = if fullscreen { 464 } else { full_w };
+    let visible_rows = val.items.len().min(12) as i32;
+    let h = if fullscreen {
+        (88 + visible_rows * 26 + 14).min(full_h - 40)
+    } else {
+        full_h
+    };
+    let ox = if fullscreen { (full_w - w - 22).max(0) } else { 0 };
+    let oy = if fullscreen { 84 } else { 0 };
 
     let font_title = CreateFontW(
         15,
@@ -888,16 +903,52 @@ unsafe fn paint_stash_overlay(
         (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
         w!("Segoe UI"),
     );
+    let font_badge = CreateFontW(
+        12,
+        0,
+        0,
+        0,
+        FW_BOLD.0 as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+        w!("Segoe UI"),
+    );
 
     SetBkMode(hdc, TRANSPARENT);
-    let old_font = SelectObject(hdc, font_title);
+    let old_font = SelectObject(hdc, font_badge);
+
+    // Draw per-slot badges on the private Currency Tab directly over each occupied slot
+    for (bx, by, lbl) in &val.tab_badges {
+        let is_div = lbl.ends_with('d');
+        let bg_b = CreateSolidBrush(if is_div { rgb(46, 38, 16) } else { rgb(14, 24, 18) });
+        let pen_b = CreatePen(PS_SOLID, 1, if is_div { rgb(250, 214, 96) } else { rgb(108, 212, 154) });
+        let ob = SelectObject(hdc, bg_b);
+        let op = SelectObject(hdc, pen_b);
+        let _ = RoundRect(hdc, bx - 22, by - 9, bx + 22, by + 9, 5, 5);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(bg_b);
+        let _ = DeleteObject(pen_b);
+
+        SetTextColor(hdc, if is_div { rgb(255, 226, 128) } else { rgb(168, 236, 196) });
+        let mut br = RECT { left: bx - 22, top: by - 9, right: bx + 22, bottom: by + 9 };
+        let mut bw: Vec<u16> = lbl.encode_utf16().collect();
+        DrawTextW(hdc, &mut bw, &mut br, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
 
     // Panel backdrop
+    SelectObject(hdc, font_title);
     let bg = CreateSolidBrush(rgb(14, 17, 20));
     let border = CreatePen(PS_SOLID, 2, rgb(108, 212, 154));
     let ob = SelectObject(hdc, bg);
     let op = SelectObject(hdc, border);
-    let _ = RoundRect(hdc, 0, 0, w - 2, h - 2, 10, 10);
+    let _ = RoundRect(hdc, ox, oy, ox + w - 2, oy + h - 2, 10, 10);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     let _ = DeleteObject(bg);
@@ -905,12 +956,14 @@ unsafe fn paint_stash_overlay(
 
     let tab_label = if val.tab_filter.is_empty() {
         "todas las públicas".to_string()
+    } else if fullscreen {
+        val.tab_filter.clone()
     } else {
         format!("\"{}\"", val.tab_filter)
     };
     let hdr_text = format!("RunePOE2 · Alijo {tab_label} | Clic/Esc");
     SetTextColor(hdc, rgb(156, 232, 188));
-    let mut hr = RECT { left: 12, top: 8, right: w - 12, bottom: 28 };
+    let mut hr = RECT { left: ox + 12, top: oy + 8, right: ox + w - 12, bottom: oy + 28 };
     let mut hw: Vec<u16> = hdr_text.encode_utf16().collect();
     DrawTextW(hdc, &mut hw, &mut hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -918,7 +971,7 @@ unsafe fn paint_stash_overlay(
     SelectObject(hdc, font_total);
     SetTextColor(hdc, rgb(250, 224, 148));
     let tot_text = val.total_formatted();
-    let mut tr = RECT { left: 12, top: 30, right: w - 12, bottom: 56 };
+    let mut tr = RECT { left: ox + 12, top: oy + 30, right: ox + w - 12, bottom: oy + 56 };
     let mut tw: Vec<u16> = tot_text.encode_utf16().collect();
     DrawTextW(hdc, &mut tw, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -929,7 +982,7 @@ unsafe fn paint_stash_overlay(
         "{} valorados · {} sin precio ({} raros){trunc_note}",
         val.priced_count, val.unpriced_count, val.rare_count
     );
-    let mut sr = RECT { left: 12, top: 58, right: w - 12, bottom: 78 };
+    let mut sr = RECT { left: ox + 12, top: oy + 58, right: ox + w - 12, bottom: oy + 78 };
     let mut sw: Vec<u16> = sub_text.encode_utf16().collect();
     DrawTextW(hdc, &mut sw, &mut sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -937,13 +990,13 @@ unsafe fn paint_stash_overlay(
     SelectObject(hdc, font_row);
     if val.items.is_empty() {
         SetTextColor(hdc, rgb(160, 166, 178));
-        let mut er = RECT { left: 12, top: 86, right: w - 12, bottom: 110 };
+        let mut er = RECT { left: ox + 12, top: oy + 86, right: ox + w - 12, bottom: oy + 110 };
         let mut ew: Vec<u16> = "Sin ítems públicos sin precio en esta pestaña."
             .encode_utf16()
             .collect();
         DrawTextW(hdc, &mut ew, &mut er, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
-    let mut y = 86;
+    let mut y = oy + 86;
     for item in val.items.iter().take(12) {
         let name_col = if item.has_price {
             rgb(234, 230, 221)
@@ -956,7 +1009,7 @@ unsafe fn paint_stash_overlay(
             item.name.clone()
         };
         SetTextColor(hdc, name_col);
-        let mut nr = RECT { left: 12, top: y, right: w - 216, bottom: y + 22 };
+        let mut nr = RECT { left: ox + 12, top: y, right: ox + w - 216, bottom: y + 22 };
         let mut nw: Vec<u16> = left_txt.encode_utf16().collect();
         DrawTextW(
             hdc,
@@ -982,7 +1035,7 @@ unsafe fn paint_stash_overlay(
                 rgb(128, 132, 142)
             },
         );
-        let mut pr = RECT { left: w - 212, top: y, right: w - 12, bottom: y + 22 };
+        let mut pr = RECT { left: ox + w - 212, top: y, right: ox + w - 12, bottom: y + 22 };
         let mut pw: Vec<u16> = right_txt.encode_utf16().collect();
         DrawTextW(
             hdc,
@@ -997,4 +1050,5 @@ unsafe fn paint_stash_overlay(
     let _ = DeleteObject(font_title);
     let _ = DeleteObject(font_total);
     let _ = DeleteObject(font_row);
+    let _ = DeleteObject(font_badge);
 }

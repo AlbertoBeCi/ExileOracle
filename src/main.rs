@@ -2,6 +2,7 @@
 
 mod capture;
 mod config;
+mod currency_tab;
 mod gui;
 mod ocr;
 mod overlay;
@@ -620,17 +621,46 @@ fn main() {
                     set_status_and_log(
                         &gui_ref,
                         StatusKind::Busy,
-                        "Consultando alijo público en Trade 2…",
+                        "Analizando alijo (Currency privada o Trade 2)…",
                         None,
                     );
-                    let res = {
+                    let was_vis = state_ref
+                        .lock()
+                        .map(|s| s.panel.is_some() || s.temple.is_some() || s.stash.is_some())
+                        .unwrap_or(false);
+                    if was_vis {
+                        if let Ok(mut st) = state_ref.lock() {
+                            st.panel = None;
+                            st.temple = None;
+                            st.stash = None;
+                            st.pinned = false;
+                        }
+                        notify_overlay_update();
+                        thread::sleep(Duration::from_millis(40));
+                    }
+
+                    // 1) Try PRIVATE Currency Tab screenshot valuation first (keeps right-click working!)
+                    let private_curr = (|| -> Option<stash_api::StashValuation> {
+                        let cap = capture::capture_primary_screen().ok()?;
+                        let ocr_lines = ocr::ocr_from_bgra(&cap.bgra, cap.width, cap.height).ok()?;
+                        if !currency_tab::is_currency_tab_open(&cap.bgra, cap.width, cap.height, &ocr_lines) {
+                            return None;
+                        }
                         let db_guard = db_ref.read().unwrap();
-                        stash_api::fetch_and_value_stash(
-                            &account_name,
-                            &stash_tab_name,
-                            &league_now,
-                            &db_guard,
-                        )
+                        currency_tab::analyze_currency_tab_bgra(&cap.bgra, cap.width, cap.height, &db_guard)
+                    })();
+
+                    let res = match private_curr {
+                        Some(val) => Ok(val),
+                        None => {
+                            let db_guard = db_ref.read().unwrap();
+                            stash_api::fetch_and_value_stash(
+                                &account_name,
+                                &stash_tab_name,
+                                &league_now,
+                                &db_guard,
+                            )
+                        }
                     };
                     match res {
                         Ok(val) => {
