@@ -1160,7 +1160,8 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             });
             let is_vaal_mod = tier_label.as_deref() == Some("VAL");
             let is_unique_special = rarity == ItemRarity::Unique
-                && (matches!(kind, ModKind::Enchant | ModKind::Skill)
+                && (kind == ModKind::Enchant
+                    || (mutated && kind == ModKind::Skill)
                     || line_is_mutated
                     || is_vaal_mod);
             let is_primary = is_unique_special
@@ -1176,7 +1177,7 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 value: val,
                 min_filter,
                 stat_id: None,
-                enabled: is_unique_special,
+                enabled: is_unique_special && kind != ModKind::Rune,
                 is_primary,
             });
             added_in_sec = true;
@@ -1186,9 +1187,15 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         }
     }
 
-    // On Cultivated Vaal Uniques, also auto-enable the last explicit mod (the Vaal mutated roll)
-    // when no explicit "(mutated)" tag was present in the clipboard
+    // On Cultivated Vaal Uniques, also auto-enable any Grants Skill mod (which may appear
+    // before the Vaal Unique Modifier section) and the last explicit mod if no tag was present.
     if rarity == ItemRarity::Unique && mutated {
+        for m in &mut mods {
+            if m.kind == ModKind::Skill {
+                m.enabled = true;
+                m.is_primary = true;
+            }
+        }
         let has_explicit_enabled = mods
             .iter()
             .any(|m| m.kind == ModKind::Explicit && m.enabled);
@@ -1230,19 +1237,42 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         }
     }
 
+    // On non-mutated Uniques, auto-enable up to 3 numeric variable mods (excluding Runes & Skills)
+    // so the initial search targets the item's actual rolls (matching Exiled Exchange 2).
+    if rarity == ItemRarity::Unique && !mutated {
+        let mut uniq_enabled = mods.iter().filter(|m| m.enabled).count();
+        for m in &mut mods {
+            if uniq_enabled >= 3 {
+                break;
+            }
+            if !m.enabled
+                && !matches!(m.kind, ModKind::Rune | ModKind::Skill)
+                && m.value.is_some()
+            {
+                m.enabled = true;
+                m.is_primary = true;
+                uniq_enabled += 1;
+            }
+        }
+    }
+
     let mut all_mods = if rarity == ItemRarity::Unique {
-        // Put enabled Vaal/Enchant/Skill mods right at the top so they are always visible without scrolling
+        // Put enabled Vaal/Enchant/variable mods right at the top; push socketed Runes to the bottom
         let mut special: Vec<ParsedMod> = Vec::new();
         let mut rest: Vec<ParsedMod> = Vec::new();
+        let mut runes: Vec<ParsedMod> = Vec::new();
         for m in mods {
-            if m.enabled || matches!(m.kind, ModKind::Enchant | ModKind::Skill) {
+            if m.kind == ModKind::Rune {
+                runes.push(m);
+            } else if m.enabled || m.kind == ModKind::Enchant || (mutated && m.kind == ModKind::Skill) {
                 special.push(m);
             } else {
                 rest.push(m);
             }
         }
-        special.extend(pseudos);
         special.extend(rest);
+        special.extend(runes);
+        special.extend(pseudos);
         special
     } else {
         let mut combined = pseudos;
@@ -2173,6 +2203,29 @@ fn extract_quality_from_item_json(item: &Value) -> Option<u32> {
 }
 
 /// Phase 2: Executes a live Trade 2 search + fetch (up to 20 listings) and estimates market value.
+pub fn parse_rate_limit_error(err: &str) -> Option<(u64, &str)> {
+    let rest = err.strip_prefix("RATE_LIMIT:")?;
+    let (secs_str, msg) = rest.split_once(':')?;
+    let secs = secs_str.parse::<u64>().ok()?;
+    Some((secs, msg))
+}
+
+fn extract_rate_limit_wait(headers: &reqwest::header::HeaderMap, default_429: u64) -> u64 {
+    if let Some(ra) = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return ra.max(1);
+    }
+    let rec = crate::stash_api::recommended_wait_secs(headers);
+    if rec > 0 {
+        rec
+    } else {
+        default_429
+    }
+}
+
 pub fn query_trade2_for_item(
     item: &ParsedItem,
     league: &str,
@@ -2198,8 +2251,12 @@ pub fn query_trade2_for_item(
         .map_err(|e| format!("Error Trade 2: {e}"))?;
 
     let status = resp.status();
+    let search_wait = crate::stash_api::recommended_wait_secs(resp.headers());
     if status.as_u16() == 429 {
-        return Err("Rate limit de Trade 2 (429). Espera unos segundos.".to_string());
+        let wait = extract_rate_limit_wait(resp.headers(), 15);
+        return Err(format!(
+            "RATE_LIMIT:{wait}:Rate limit Trade 2 (429). Espera {wait}s."
+        ));
     }
     if !status.is_success() {
         return Err(format!("Trade 2 devolvió HTTP {status}"));
@@ -2237,10 +2294,14 @@ pub fn query_trade2_for_item(
         });
     }
 
+    if search_wait > 0 && search_wait <= 4 {
+        thread::sleep(Duration::from_secs(search_wait));
+    }
+
     let mut listings = Vec::new();
     for (ci, chunk) in ids.chunks(10).enumerate() {
         if ci > 0 {
-            thread::sleep(Duration::from_millis(350));
+            thread::sleep(Duration::from_millis(450));
         }
         let fetch_url = format!(
             "https://www.pathofexile.com/api/trade2/fetch/{}?query={}",
@@ -2252,13 +2313,24 @@ pub fn query_trade2_for_item(
             .header("Accept", "application/json")
             .send()
             .map_err(|e| format!("Error fetch Trade 2: {e}"))?;
+        if fresp.status().as_u16() == 429 {
+            let wait = extract_rate_limit_wait(fresp.headers(), 15);
+            if listings.is_empty() {
+                return Err(format!(
+                    "RATE_LIMIT:{wait}:Rate limit Trade 2 (429). Espera {wait}s."
+                ));
+            }
+            break;
+        }
         if !fresp.status().is_success() {
             if listings.is_empty() {
                 return Err(format!("Trade 2 fetch HTTP {}", fresp.status()));
             }
             break;
         }
+        let fetch_wait = crate::stash_api::recommended_wait_secs(fresp.headers());
         let fbody: Value = fresp.json().map_err(|e| format!("JSON fetch: {e}"))?;
+        let _ = fetch_wait;
         if let Some(arr) = fbody.get("result").and_then(|v| v.as_array()) {
             for entry in arr {
                 let Some(lst) = entry.get("listing") else {
@@ -2856,5 +2928,45 @@ Item Level: 82";
         assert!(s.contains(r#""type":"Divine Crown""#));
         assert!(s.contains(r#""rune_sockets":{"min":2}"#));
         assert!(!s.contains("Exceptional Divine Crown"));
+    }
+
+    #[test]
+    fn test_svalinn_ignores_socketed_rune_and_skill_auto_enables_numeric_mods() {
+        let clip = "\
+Item Class: Shields
+Rarity: Unique
+Svalinn
+Crucible Tower Shield
+--------
+Armour: 492 (augmented)
+--------
+Requires: Level 60
+--------
+Sockets: S 
+--------
+Item Level: 81
+--------
+Grants Skill: Level 18 Cast on Block
+--------
++12 to Strength (rune)
+--------
++95 to maximum Runic Ward
+224% increased Armour
+Chance to Block Damage is Lucky
+You take 5% of damage from Blocked Hits";
+
+        let item = parse_poe2_clipboard(clip).expect("parsed svalinn");
+        assert!(!item.filter_sockets);
+        let rune_mod = item.mods.iter().find(|m| m.kind == ModKind::Rune).unwrap();
+        assert!(!rune_mod.enabled);
+        let skill_mod = item.mods.iter().find(|m| m.kind == ModKind::Skill).unwrap();
+        assert!(!skill_mod.enabled);
+        let enabled_count = item.mods.iter().filter(|m| m.enabled).count();
+        assert_eq!(enabled_count, 3);
+
+        assert_eq!(
+            parse_rate_limit_error("RATE_LIMIT:18:Rate limit Trade 2 (429). Espera 18s."),
+            Some((18, "Rate limit Trade 2 (429). Espera 18s."))
+        );
     }
 }

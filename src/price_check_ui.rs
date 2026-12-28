@@ -6,9 +6,9 @@
 //! - Fully themed (Obsidiana Clásica & Sakura Kawaii Dark).
 
 use crate::item_price_check::{
-    copy_text_to_clipboard, query_trade2_for_item, CurrencyFilter, IndexedFilter, ItemRarity,
-    LocalPriceMatch, MarketListing, ModKind, ParsedItem, SearchMode, SearchOptions, SearchPreset,
-    TradeSearchResult,
+    copy_text_to_clipboard, parse_rate_limit_error, query_trade2_for_item, CurrencyFilter,
+    IndexedFilter, ItemRarity, LocalPriceMatch, MarketListing, ModKind, ParsedItem, SearchMode,
+    SearchOptions, SearchPreset, TradeSearchResult,
 };
 use crate::prices::{format_div_ex_cha, CurrencyRates};
 use crate::theme::{active_font_family, apply_font_weight, palette, scale_font_height};
@@ -141,6 +141,34 @@ static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
 static PC_HITS: Mutex<Vec<((i32, i32, i32, i32), HitAction)>> = Mutex::new(Vec::new());
 static PC_HOVER: Mutex<Option<HitAction>> = Mutex::new(None);
 static PC_FOCUS: Mutex<Option<HitAction>> = Mutex::new(None);
+static PC_COOLDOWN_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn remaining_cooldown_secs() -> u64 {
+    let guard = PC_COOLDOWN_UNTIL.lock().unwrap();
+    let Some(until) = *guard else {
+        return 0;
+    };
+    let now = std::time::Instant::now();
+    if now >= until {
+        0
+    } else {
+        until.duration_since(now).as_secs() + 1
+    }
+}
+
+fn start_rate_limit_cooldown(secs: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs.max(1));
+    *PC_COOLDOWN_UNTIL.lock().unwrap() = Some(until);
+    thread::spawn(move || loop {
+        thread::sleep(std::time::Duration::from_millis(500));
+        if remaining_cooldown_secs() == 0 {
+            *PC_COOLDOWN_UNTIL.lock().unwrap() = None;
+            notify_theme_changed();
+            break;
+        }
+        notify_theme_changed();
+    });
+}
 
 const PREVIEW_W: i32 = 412;
 const PREVIEW_H: i32 = 500;
@@ -666,6 +694,10 @@ pub fn show_price_check_popup(
 }
 
 fn spawn_trade2_search() {
+    if remaining_cooldown_secs() > 0 {
+        notify_theme_changed();
+        return;
+    }
     let (item, league, opts, rates) = {
         let mut guard = PC_STATE.lock().unwrap();
         let Some(ref mut st) = *guard else {
@@ -683,11 +715,21 @@ fn spawn_trade2_search() {
 
     thread::spawn(move || {
         let res = query_trade2_for_item(&item, &league, opts, &rates);
+        if let Err(ref e) = res {
+            if let Some((secs, _)) = parse_rate_limit_error(e) {
+                start_rate_limit_cooldown(secs);
+            }
+        }
         if let Ok(mut guard) = PC_STATE.lock() {
             if let Some(ref mut st) = *guard {
                 st.search = match res {
                     Ok(r) => SearchStatus::Done(r),
-                    Err(e) => SearchStatus::Error(e),
+                    Err(e) => {
+                        let clean = parse_rate_limit_error(&e)
+                            .map(|(_, m)| m.to_string())
+                            .unwrap_or(e);
+                        SearchStatus::Error(clean)
+                    }
                 };
             }
         }
@@ -752,11 +794,14 @@ unsafe fn paint_popup(hwnd: HWND) {
     let mut hits: Vec<((i32, i32, i32, i32), HitAction)> = Vec::new();
 
     // Top-right header buttons: [Abrir ↗] [↻] [×]
+    let cooldown_secs = remaining_cooldown_secs();
     let close_r = (cw - 34, 10, cw - 10, 34);
     let ref_r = (cw - 62, 10, cw - 38, 34);
     let open_r = (cw - 146, 10, cw - 66, 34);
     hits.push((close_r, HitAction::Close));
-    hits.push((ref_r, HitAction::RefreshTop));
+    if cooldown_secs == 0 {
+        hits.push((ref_r, HitAction::RefreshTop));
+    }
 
     draw_round(
         hdc,
@@ -1213,7 +1258,11 @@ unsafe fn paint_popup(hwnd: HWND) {
     // Recommended Sale Price Hero Card (left) + Buscar / Copiar precio buttons (right)
     let est_h = 74;
     let est_r = (14, y, cw - 134, y + est_h);
-    let btn_search = (cw - 126, y, cw - 14, y + 34);
+    let btn_search = if cooldown_secs > 0 {
+        (cw - 126, y + 12, cw - 14, y + 36)
+    } else {
+        (cw - 126, y, cw - 14, y + 34)
+    };
     let btn_copy = (cw - 126, y + 40, cw - 14, y + est_h);
     draw_round(hdc, est_r, 8, p.gold_fill, p.gold);
     match &state.search {
@@ -1300,20 +1349,35 @@ unsafe fn paint_popup(hwnd: HWND) {
         }
     }
 
-    draw_round(
-        hdc,
-        btn_search,
-        7,
-        if hover == Some(HitAction::RefreshSearch) { p.gold } else { p.card },
-        p.gold,
-    );
-    SelectObject(hdc, f_sub);
-    SetTextColor(
-        hdc,
-        rgb(if hover == Some(HitAction::RefreshSearch) { p.bg } else { p.gold_bright }),
-    );
-    draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    hits.push((btn_search, HitAction::RefreshSearch));
+    if cooldown_secs > 0 {
+        SelectObject(hdc, f_small);
+        SetTextColor(hdc, rgb(p.red));
+        draw_text(
+            hdc,
+            &format!("Espera {cooldown_secs}s"),
+            (btn_search.0, y - 2, btn_search.2, y + 12),
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+        );
+        draw_round(hdc, btn_search, 7, p.card, p.border_subtle);
+        SelectObject(hdc, f_sub);
+        SetTextColor(hdc, rgb(p.text_faint));
+        draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    } else {
+        draw_round(
+            hdc,
+            btn_search,
+            7,
+            if hover == Some(HitAction::RefreshSearch) { p.gold } else { p.card },
+            p.gold,
+        );
+        SelectObject(hdc, f_sub);
+        SetTextColor(
+            hdc,
+            rgb(if hover == Some(HitAction::RefreshSearch) { p.bg } else { p.gold_bright }),
+        );
+        draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+        hits.push((btn_search, HitAction::RefreshSearch));
+    }
 
     let has_est = matches!(&state.search, SearchStatus::Done(r) if r.estimate.is_some());
     draw_round(
