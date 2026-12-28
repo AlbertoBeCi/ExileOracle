@@ -484,6 +484,7 @@ fn main() {
         let force_scan_all = Arc::clone(&force_scan_all_flag);
         let force_refresh = Arc::clone(&force_refresh_flag);
         let check_update = Arc::clone(&check_update_flag);
+        let force_price_check = Arc::clone(&price_check_flag);
         let hotkeys_ref = Arc::clone(&hotkeys);
         let cfg_ref = Arc::clone(&shared_cfg);
         let debug_ocr = cfg.debug_ocr;
@@ -538,6 +539,7 @@ fn main() {
                     check_binding(&hk.scan, &force_scan);
                     check_binding(&hk.refresh, &force_refresh);
                     check_binding(&hk.update, &check_update);
+                    check_binding(&hk.price_check, &force_price_check);
                 }
 
                 prev_mods = cur_mods;
