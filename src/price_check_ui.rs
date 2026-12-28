@@ -114,6 +114,7 @@ enum HitAction {
     ToggleEs,
     ToggleDps,
     CycleCorrupted,
+    ToggleMutated,
     Preset(SearchPreset),
     ToggleDropdown(OpenDropdown),
     PickCurrency(usize),
@@ -779,8 +780,14 @@ unsafe fn paint_popup(hwnd: HWND) {
     SelectObject(hdc, f_small);
     SetTextColor(hdc, rgb(p.text_muted));
     let mut sub = format!("{} · {}", item.rarity.label(), state.league);
+    if item.unidentified {
+        sub.push_str(" · Sin identificar");
+    }
     if let Some(rl) = item.req_level {
         sub.push_str(&format!(" · Req Lv {rl}"));
+    }
+    if item.mutated {
+        sub.push_str(" · VAAL CULTIVATED");
     }
     if item.corrupted {
         sub.push_str(" · CORRUPTED");
@@ -870,6 +877,13 @@ unsafe fn paint_popup(hwnd: HWND) {
         item.filter_corrupted != crate::item_price_check::CorruptedFilter::Any,
         HitAction::CycleCorrupted,
     ));
+    if item.rarity == ItemRarity::Unique {
+        prop_pills.push((
+            "Vaal Cultivated".into(),
+            item.filter_mutated,
+            HitAction::ToggleMutated,
+        ));
+    }
 
     let mut px = 14;
     let mut py = y;
@@ -881,8 +895,9 @@ unsafe fn paint_popup(hwnd: HWND) {
         }
         let r = (px, py, px + pw, py + 22);
         let is_h = hover == Some(act);
-        let is_corr_yes = act == HitAction::CycleCorrupted
-            && item.filter_corrupted == crate::item_price_check::CorruptedFilter::Yes;
+        let is_corr_yes = (act == HitAction::CycleCorrupted
+            && item.filter_corrupted == crate::item_price_check::CorruptedFilter::Yes)
+            || (act == HitAction::ToggleMutated && item.filter_mutated);
         draw_round(
             hdc,
             r,
@@ -1679,6 +1694,11 @@ unsafe extern "system" fn pc_wnd_proc(
                                 HitAction::CycleCorrupted => {
                                     if let Some(ref mut it) = st.item {
                                         it.filter_corrupted = it.filter_corrupted.next();
+                                    }
+                                }
+                                HitAction::ToggleMutated => {
+                                    if let Some(ref mut it) = st.item {
+                                        it.filter_mutated = !it.filter_mutated;
                                     }
                                 }
                                 HitAction::ToggleMod(idx) => {

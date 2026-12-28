@@ -46,6 +46,16 @@ impl ItemRarity {
             Self::Other => "Objeto",
         }
     }
+
+    pub fn api_option(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => Some("normal"),
+            Self::Magic => Some("magic"),
+            Self::Rare => Some("rare"),
+            Self::Unique => Some("unique"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +331,9 @@ pub struct ParsedItem {
     pub quality: Option<u32>,
     pub rune_sockets: Option<u32>,
     pub stack_size: u32,
+    pub unidentified: bool,
     pub corrupted: bool,
+    pub mutated: bool,
     pub phys_dps: Option<f64>,
     pub ele_dps: Option<f64>,
     pub total_dps: Option<f64>,
@@ -338,6 +350,7 @@ pub struct ParsedItem {
     pub filter_evasion: bool,
     pub filter_es: bool,
     pub filter_corrupted: CorruptedFilter,
+    pub filter_mutated: bool,
     pub min_armour: Option<u32>,
     pub min_evasion: Option<u32>,
     pub min_es: Option<u32>,
@@ -528,6 +541,7 @@ pub fn normalize_mod_template(raw: &str) -> String {
         "(crafted)",
         "(desecrated)",
         "(augmented)",
+        "(mutated)",
     ] {
         if let Some(pos) = s.to_ascii_lowercase().rfind(tag) {
             s.truncate(pos);
@@ -831,7 +845,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut quality: Option<u32> = None;
     let mut rune_sockets: Option<u32> = None;
     let mut stack_size: u32 = 1;
+    let mut unidentified = false;
     let mut corrupted = false;
+    let mut mutated = false;
     let mut phys_avg = 0.0f64;
     let mut ele_avg = 0.0f64;
     let mut aps = 0.0f64;
@@ -847,6 +863,14 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             continue;
         }
         if sec.len() == 1 && sec[0].eq_ignore_ascii_case("Unidentified") {
+            unidentified = true;
+            continue;
+        }
+        if sec.len() == 1
+            && (sec[0].to_ascii_lowercase().contains("cultivated")
+                || sec[0].eq_ignore_ascii_case("Vaal Unique"))
+        {
+            mutated = true;
             continue;
         }
         if sec[0].starts_with("Note:") || sec[0].starts_with("Place into") {
@@ -944,23 +968,32 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
 
         let mut pending_header: Option<(ModKind, Option<String>)> = None;
         for &line in sec {
+            let low = line.to_ascii_lowercase();
+            if low.contains("(mutated)")
+                || low.contains("mutated modifier")
+                || low.contains("cultivated")
+            {
+                mutated = true;
+            }
             if let Some(hdr) = parse_advanced_mod_header(line) {
                 pending_header = Some(hdr);
                 continue;
             }
-            let low = line.to_ascii_lowercase();
             if low.starts_with("requires:")
                 || low.starts_with("right click")
                 || low.starts_with("shift click")
                 || low.starts_with("can be")
                 || low.starts_with("mirrored")
-                || low.starts_with("grants skill:")
-                || low.starts_with("(") && low.ends_with(")")
+                || (low.starts_with('(') && low.ends_with(')'))
             {
                 continue;
             }
             if low == "corrupted" {
                 corrupted = true;
+                continue;
+            }
+            if low == "unidentified" {
+                unidentified = true;
                 continue;
             }
 
@@ -1073,14 +1106,16 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         quality,
         rune_sockets,
         stack_size,
+        unidentified,
         corrupted,
+        mutated,
         phys_dps,
         ele_dps,
         total_dps,
         armour,
         evasion,
         energy_shield,
-        filter_base: rarity == ItemRarity::Unique,
+        filter_base: rarity == ItemRarity::Unique || unidentified,
         filter_ilvl: false,
         filter_sockets: false,
         filter_quality: false,
@@ -1088,7 +1123,12 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         filter_armour: armour.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
         filter_evasion: evasion.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
         filter_es: energy_shield.map_or(false, |v| v >= 150) && rarity == ItemRarity::Rare,
-        filter_corrupted: CorruptedFilter::Any,
+        filter_corrupted: if mutated {
+            CorruptedFilter::Yes
+        } else {
+            CorruptedFilter::Any
+        },
+        filter_mutated: mutated,
         min_armour,
         min_evasion,
         min_es,
@@ -1232,6 +1272,7 @@ impl Trade2StatsDb {
             "rune",
             "desecrated",
             "crafted",
+            "skill",
         ] {
             let k = format!("{grp}|{template}");
             if let Some(id) = self.by_group_template.get(&k) {
@@ -1307,32 +1348,43 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
     let mut query = serde_json::Map::new();
     query.insert("status".into(), json!({ "option": opts.mode.api_status() }));
 
-    match item.rarity {
-        ItemRarity::Unique => {
-            if !item.name.is_empty() {
-                query.insert("name".into(), json!(item.name));
-            }
-            if !item.base_type.is_empty() && item.base_type != item.name {
-                query.insert("type".into(), json!(item.base_type));
-            }
+    if item.unidentified {
+        // Unidentified items only have a base type — never send `name` (Trade 2 returns HTTP 400)
+        if !item.base_type.is_empty() {
+            query.insert("type".into(), json!(item.base_type));
         }
-        ItemRarity::Currency | ItemRarity::Gem => {
-            if !item.base_type.is_empty() {
-                query.insert("type".into(), json!(item.base_type));
+    } else {
+        match item.rarity {
+            ItemRarity::Unique => {
+                if !item.name.is_empty() && item.name != item.base_type {
+                    query.insert("name".into(), json!(item.name));
+                }
+                if !item.base_type.is_empty() {
+                    query.insert("type".into(), json!(item.base_type));
+                }
             }
-        }
-        _ => {
-            if item.filter_base && !item.base_type.is_empty() {
-                query.insert("type".into(), json!(item.base_type));
+            ItemRarity::Currency | ItemRarity::Gem => {
+                if !item.base_type.is_empty() {
+                    query.insert("type".into(), json!(item.base_type));
+                }
+            }
+            _ => {
+                if item.filter_base && !item.base_type.is_empty() {
+                    query.insert("type".into(), json!(item.base_type));
+                }
             }
         }
     }
 
     let mut filters = serde_json::Map::new();
 
-    // Type / category / ilvl / quality
+    // Type / category / rarity / ilvl / quality
     let mut type_inner = serde_json::Map::new();
-    if item.rarity != ItemRarity::Unique && !item.filter_base {
+    if item.unidentified {
+        if let Some(ropt) = item.rarity.api_option() {
+            type_inner.insert("rarity".into(), json!({ "option": ropt }));
+        }
+    } else if item.rarity != ItemRarity::Unique && !item.filter_base {
         if let Some(cat) = item_class_to_trade_category(&item.item_class) {
             type_inner.insert("category".into(), json!({ "option": cat }));
         }
@@ -1382,8 +1434,11 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         filters.insert("equipment_filters".into(), json!({ "filters": eq_inner }));
     }
 
-    // Misc filters (Corrupted)
+    // Misc filters (Identified, Corrupted, Cultivated Vaal Unique)
     let mut misc_inner = serde_json::Map::new();
+    if item.unidentified {
+        misc_inner.insert("identified".into(), json!({ "option": "false" }));
+    }
     match item.filter_corrupted {
         CorruptedFilter::Yes => {
             misc_inner.insert("corrupted".into(), json!({ "option": "true" }));
@@ -1392,6 +1447,9 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
             misc_inner.insert("corrupted".into(), json!({ "option": "false" }));
         }
         CorruptedFilter::Any => {}
+    }
+    if item.filter_mutated {
+        misc_inner.insert("mutated".into(), json!({ "option": "true" }));
     }
     if !misc_inner.is_empty() {
         filters.insert("misc_filters".into(), json!({ "filters": misc_inner }));
@@ -2279,5 +2337,50 @@ Item Level: 72
         assert_eq!(pmods.len(), 1);
         assert_eq!(pmods[0].tier.as_deref(), Some("P1"));
         assert_eq!(pmods[0].text, "+246 to maximum Life");
+    }
+
+    #[test]
+    fn test_unidentified_unique_and_cultivated_vaal_unique_payloads() {
+        let unid_clip = "\
+Item Class: Gloves
+Rarity: Unique
+Moulded Mitts
+--------
+Armour: 80
+--------
+Item Level: 75
+--------
+Unidentified";
+        let unid = parse_poe2_clipboard(unid_clip).expect("parsed unid unique");
+        assert!(unid.unidentified);
+        let p_unid = build_item_search_payload(&unid, SearchOptions::default());
+        let s_unid = serde_json::to_string(&p_unid).unwrap();
+        assert!(!s_unid.contains(r#""name":"#), "must not send name for unidentified: {s_unid}");
+        assert!(s_unid.contains(r#""type":"Moulded Mitts""#));
+        assert!(s_unid.contains(r#""identified":{"option":"false"}"#));
+        assert!(s_unid.contains(r#""rarity":{"option":"unique"}"#));
+
+        let cult_clip = "\
+Item Class: Gloves
+Rarity: Unique
+Atziri's Acuity
+Moulded Mitts
+--------
+Armour: 241
+--------
+Item Level: 73
+--------
+39% increased Magnitude of Bleeding you inflict (mutated)
++119 to maximum Life
+--------
+Corrupted";
+        let cult = parse_poe2_clipboard(cult_clip).expect("parsed cultivated");
+        assert!(cult.mutated);
+        assert!(cult.filter_mutated);
+        assert_eq!(cult.filter_corrupted, CorruptedFilter::Yes);
+        let p_cult = build_item_search_payload(&cult, SearchOptions::default());
+        let s_cult = serde_json::to_string(&p_cult).unwrap();
+        assert!(s_cult.contains(r#""mutated":{"option":"true"}"#));
+        assert!(s_cult.contains(r#""corrupted":{"option":"true"}"#));
     }
 }
