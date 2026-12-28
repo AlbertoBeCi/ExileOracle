@@ -6,9 +6,11 @@ mod config;
 mod currency_tab;
 mod essence_tab;
 mod gui;
+mod item_price_check;
 mod ocr;
 mod overlay;
 mod parser;
+mod price_check_ui;
 mod prices;
 mod rumours;
 mod runeshape_items;
@@ -17,6 +19,7 @@ mod stash_history;
 mod temple_guide;
 mod temple_solver;
 mod temple_vision;
+mod theme;
 mod updater;
 
 use crate::config::{cache_path, Config};
@@ -230,10 +233,12 @@ fn main() {
     };
 
     let shared_db = Arc::new(RwLock::new(db));
+    theme::set_active_theme_by_name(&cfg.theme);
     let force_scan_flag = Arc::new(AtomicBool::new(false));
     let force_scan_all_flag = Arc::new(AtomicBool::new(false));
     let force_refresh_flag = Arc::new(AtomicBool::new(false));
     let check_update_flag = Arc::new(AtomicBool::new(false));
+    let price_check_flag = Arc::new(AtomicBool::new(false));
 
     let (init_league, init_age, init_updated_short, init_updated_full, init_count, init_rates) = {
         let g = shared_db.read().unwrap();
@@ -294,8 +299,73 @@ fn main() {
         scan: cfg.hotkey_scan.clone(),
         refresh: cfg.hotkey_refresh.clone(),
         update: cfg.hotkey_update.clone(),
+        price_check: cfg.hotkey_price_check.clone(),
     }));
     let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
+
+    // Independent global Ctrl+D Price Check worker (always available regardless of active tab/mode)
+    {
+        let db_ref = Arc::clone(&shared_db);
+        let gui_ref = Arc::clone(&gui_state);
+        let pc_flag = Arc::clone(&price_check_flag);
+        let stats_db = Arc::new(RwLock::new(item_price_check::Trade2StatsDb::default()));
+        let stats_loader = Arc::clone(&stats_db);
+        thread::spawn(move || {
+            let loaded = item_price_check::Trade2StatsDb::load_or_fetch();
+            if let Ok(mut w) = stats_loader.write() {
+                *w = loaded;
+            }
+        });
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(25));
+            if !pc_flag.swap(false, Ordering::Relaxed) {
+                continue;
+            }
+            let Some(clip) = item_price_check::copy_item_under_cursor() else {
+                set_status_and_log(
+                    &gui_ref,
+                    StatusKind::Error,
+                    "Price Check: pon el cursor sobre un objeto en PoE 2 y pulsa Ctrl+D",
+                    None,
+                );
+                continue;
+            };
+            let Some(mut item) = item_price_check::parse_poe2_clipboard(&clip) else {
+                set_status_and_log(
+                    &gui_ref,
+                    StatusKind::Error,
+                    "Price Check: el portapapeles no contiene un objeto válido de PoE 2",
+                    None,
+                );
+                continue;
+            };
+            if let Ok(sdb) = stats_db.read() {
+                sdb.bind_item_mods(&mut item);
+            }
+            let (local_price, league) = {
+                let g = db_ref.read().unwrap();
+                (
+                    item_price_check::lookup_local_price(&item, &g),
+                    g.cache.league.clone(),
+                )
+            };
+            let title = item.display_title();
+            let auto_search = matches!(
+                item.rarity,
+                item_price_check::ItemRarity::Unique
+                    | item_price_check::ItemRarity::Rare
+                    | item_price_check::ItemRarity::Gem
+            ) || local_price.is_none();
+
+            price_check_ui::show_price_check_popup(item, local_price, league, auto_search);
+            set_status_and_log(
+                &gui_ref,
+                StatusKind::Ready,
+                format!("Price Check: {title}"),
+                Some(format!("Ctrl+D Price Check: {title}")),
+            );
+        });
+    }
 
     // Background price refresher & F10 update thread
     {
@@ -1160,6 +1230,7 @@ fn main() {
         force_scan_flag: Arc::clone(&force_scan_flag),
         force_refresh_flag: Arc::clone(&force_refresh_flag),
         check_update_flag: Arc::clone(&check_update_flag),
+        price_check_flag: Arc::clone(&price_check_flag),
         hotkeys: Arc::clone(&hotkeys),
         offset_x: cfg.overlay_offset_x,
     };

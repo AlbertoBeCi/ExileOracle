@@ -39,31 +39,6 @@ const SIDEBAR_W: i32 = 192;
 const TABLE_VISIBLE: usize = 8;
 const GUIDE_VISIBLE: usize = 8;
 
-// Warm obsidian / aged bronze / PoE 2 gold palette
-const C_BG: (u8, u8, u8) = (13, 13, 12);
-const C_SIDEBAR: (u8, u8, u8) = (19, 18, 16);
-const C_CARD: (u8, u8, u8) = (22, 21, 19);
-const C_ROW_ALT: (u8, u8, u8) = (27, 25, 22);
-const C_ROW_HOV: (u8, u8, u8) = (34, 31, 26);
-const C_INPUT: (u8, u8, u8) = (15, 14, 13);
-const C_BORDER: (u8, u8, u8) = (54, 48, 39);
-const C_BORDER_SUBTLE: (u8, u8, u8) = (38, 35, 30);
-const C_GOLD: (u8, u8, u8) = (212, 174, 96);
-const C_GOLD_BRIGHT: (u8, u8, u8) = (246, 222, 152);
-const C_GOLD_FILL: (u8, u8, u8) = (44, 37, 22);
-const C_CYAN: (u8, u8, u8) = (90, 196, 228);
-const C_CYAN_BRIGHT: (u8, u8, u8) = (160, 232, 252);
-const C_CYAN_FILL: (u8, u8, u8) = (18, 42, 52);
-const C_JADE: (u8, u8, u8) = (112, 198, 144);
-const C_JADE_BRIGHT: (u8, u8, u8) = (166, 230, 190);
-const C_JADE_FILL: (u8, u8, u8) = (20, 44, 31);
-const C_TEXT: (u8, u8, u8) = (232, 228, 218);
-const C_TEXT_SOFT: (u8, u8, u8) = (188, 182, 170);
-const C_TEXT_MUTED: (u8, u8, u8) = (142, 136, 126);
-const C_TEXT_FAINT: (u8, u8, u8) = (104, 100, 92);
-const C_GREEN: (u8, u8, u8) = (116, 206, 142);
-const C_RED: (u8, u8, u8) = (228, 108, 104);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveView {
     Home,
@@ -173,14 +148,17 @@ const SORT_QTY_RECT: (i32, i32, i32, i32) = (576, 368, 636, 392); // ID 51
 const SORT_VAL_RECT: (i32, i32, i32, i32) = (734, 368, 992, 392); // ID 52
 
 // Settings view interactive rects
-const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
-    (612, 148, 804, 182),
-    (612, 194, 804, 228),
-    (612, 240, 804, 274),
-]; // IDs 10..=12
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 240, 968, 274); // ID 20
-const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 348, 720, 382); // ID 40
-const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 396, 720, 430); // ID 41
+const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
+    (612, 136, 804, 168),
+    (612, 178, 804, 210),
+    (612, 220, 804, 252),
+    (612, 262, 804, 294),
+]; // IDs 10..=13
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 262, 968, 294); // ID 20
+const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 368, 720, 400); // ID 40
+const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 412, 720, 444); // ID 41
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 544, 510, 608); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (526, 544, 830, 608); // ID 81
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -496,6 +474,12 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             if in_rect(x, y, FIELD_TAB_RECT) {
                 return Some(41);
             }
+            if in_rect(x, y, BTN_THEME_OBSIDIAN) {
+                return Some(80);
+            }
+            if in_rect(x, y, BTN_THEME_SAKURA) {
+                return Some(81);
+            }
         }
         _ => {}
     }
@@ -611,9 +595,10 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
     let duplicate = {
         let hk = shared.hotkeys.lock().unwrap();
         let others = match slot {
-            0 => [&hk.refresh, &hk.update],
-            1 => [&hk.scan, &hk.update],
-            _ => [&hk.scan, &hk.refresh],
+            0 => [&hk.refresh, &hk.update, &hk.price_check],
+            1 => [&hk.scan, &hk.update, &hk.price_check],
+            2 => [&hk.scan, &hk.refresh, &hk.price_check],
+            _ => [&hk.scan, &hk.refresh, &hk.update],
         };
         others.iter().any(|k| k.eq_ignore_ascii_case(&key_name))
     };
@@ -634,7 +619,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         match slot {
             0 => hk.scan = key_name.clone(),
             1 => hk.refresh = key_name.clone(),
-            _ => hk.update = key_name.clone(),
+            2 => hk.update = key_name.clone(),
+            _ => hk.price_check = key_name.clone(),
         }
     }
     {
@@ -642,7 +628,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         match slot {
             0 => cfg.hotkey_scan = key_name.clone(),
             1 => cfg.hotkey_refresh = key_name.clone(),
-            _ => cfg.hotkey_update = key_name.clone(),
+            2 => cfg.hotkey_update = key_name.clone(),
+            _ => cfg.hotkey_price_check = key_name.clone(),
         }
         let _ = cfg.save();
     }
@@ -651,7 +638,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
     let action = match slot {
         0 => "Escanear / valorar",
         1 => "Precios",
-        _ => "Actualizar",
+        2 => "Actualizar",
+        _ => "Price Check",
     };
     set_status_and_log(
         &shared.state,
@@ -734,7 +722,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 cancel_capture_if_active();
                                 shared.check_update_flag.store(true, Ordering::Relaxed);
                             }
-                            10..=12 => {
+                            10..=13 => {
                                 cancel_capture_if_active();
                                 *CAPTURING_SLOT.lock().unwrap() = Some(id - 10);
                                 crate::overlay::notify_suspend_hotkeys();
@@ -747,19 +735,21 @@ unsafe extern "system" fn gui_wnd_proc(
                                     hk.scan = "F7".to_string();
                                     hk.refresh = "F9".to_string();
                                     hk.update = "F10".to_string();
+                                    hk.price_check = "Ctrl+D".to_string();
                                 }
                                 {
                                     let mut cfg = shared.config.lock().unwrap();
                                     cfg.hotkey_scan = "F7".to_string();
                                     cfg.hotkey_refresh = "F9".to_string();
                                     cfg.hotkey_update = "F10".to_string();
+                                    cfg.hotkey_price_check = "Ctrl+D".to_string();
                                     let _ = cfg.save();
                                 }
                                 crate::overlay::notify_reload_hotkeys();
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Ready,
-                                    "Teclas restauradas a F7, F9 y F10",
+                                    "Teclas restauradas a F7, F9, F10 y Ctrl+D",
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
@@ -782,6 +772,28 @@ unsafe extern "system" fn gui_wnd_proc(
                                 cancel_capture_if_active();
                                 *EDITING_FIELD.lock().unwrap() = Some(id - 40);
                                 crate::overlay::notify_suspend_hotkeys();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            80 | 81 => {
+                                cancel_capture_if_active();
+                                let chosen = if id == 81 {
+                                    crate::theme::ThemeId::Sakura
+                                } else {
+                                    crate::theme::ThemeId::Obsidian
+                                };
+                                crate::theme::set_active_theme(chosen);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.theme = chosen.as_str().to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    format!("Tema aplicado: {}", chosen.display_name()),
+                                    Some(format!("Tema cambiado a {}", chosen.display_name())),
+                                );
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             60..=72 => {
@@ -1031,7 +1043,8 @@ unsafe fn draw_scrollbar(
         return;
     }
     let track_h = (bottom - top).max(1);
-    draw_round_box(hdc, x, top, x + 6, bottom, 4, (28, 27, 24), (40, 38, 34));
+    let pal = crate::theme::palette();
+    draw_round_box(hdc, x, top, x + 6, bottom, 4, pal.row_alt, pal.border_subtle);
     let thumb_h = ((track_h as f32) * (visible as f32 / total as f32))
         .round()
         .max(26.0) as i32;
@@ -1073,7 +1086,59 @@ unsafe fn paint_gui(hwnd: HWND) {
     let hbm = CreateCompatibleBitmap(hdc_screen, cw, ch);
     let old_bm = SelectObject(hdc, hbm);
 
-    // Base warm obsidian canvas
+    let pal = crate::theme::palette();
+    #[allow(non_snake_case)]
+    let (
+        C_BG,
+        C_SIDEBAR,
+        C_CARD,
+        C_ROW_ALT,
+        C_ROW_HOV,
+        C_INPUT,
+        C_BORDER,
+        C_BORDER_SUBTLE,
+        C_GOLD,
+        C_GOLD_BRIGHT,
+        C_GOLD_FILL,
+        C_CYAN,
+        C_CYAN_BRIGHT,
+        C_CYAN_FILL,
+        C_JADE,
+        C_JADE_BRIGHT,
+        C_JADE_FILL,
+        C_TEXT,
+        C_TEXT_SOFT,
+        C_TEXT_MUTED,
+        C_TEXT_FAINT,
+        C_GREEN,
+        C_RED,
+    ) = (
+        pal.bg,
+        pal.sidebar,
+        pal.card,
+        pal.row_alt,
+        pal.row_hov,
+        pal.input,
+        pal.border,
+        pal.border_subtle,
+        pal.gold,
+        pal.gold_bright,
+        pal.gold_fill,
+        pal.cyan,
+        pal.cyan_bright,
+        pal.cyan_fill,
+        pal.jade,
+        pal.jade_bright,
+        pal.jade_fill,
+        pal.text,
+        pal.text_soft,
+        pal.text_muted,
+        pal.text_faint,
+        pal.green,
+        pal.red,
+    );
+
+    // Base themed canvas
     fill_rect_rgb(hdc, 0, 0, cw, ch, C_BG);
     // Sidebar background + bronze divider
     fill_rect_rgb(hdc, 0, 0, SIDEBAR_W, ch, C_SIDEBAR);
@@ -1112,6 +1177,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             scan: "F7".to_string(),
             refresh: "F9".to_string(),
             update: "F10".to_string(),
+            price_check: "Ctrl+D".to_string(),
         });
 
     // Draw sidebar navigation items
@@ -1126,7 +1192,7 @@ unsafe fn paint_gui(hwnd: HWND) {
         let nav_bg = if is_act {
             fill
         } else if is_hov {
-            (28, 26, 23)
+            C_ROW_HOV
         } else {
             C_SIDEBAR
         };
@@ -1135,7 +1201,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             // Left active rail bar
             draw_round_box(hdc, rect.0, rect.1 + 7, rect.0 + 4, rect.3 - 7, 2, acc, acc);
         } else if is_hov {
-            draw_round_box(hdc, rect.0, rect.1, rect.2, rect.3, 7, (28, 26, 23), (48, 44, 38));
+            draw_round_box(hdc, rect.0, rect.1, rect.2, rect.3, 7, C_ROW_HOV, C_BORDER);
         }
         let icon_col = if is_act {
             acc
@@ -1819,16 +1885,17 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
 
                 // Hotkeys card
-                draw_round_box(hdc, SIDEBAR_W + 24, 88, 1008, 294, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 86, 1008, 314, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl, Alt y Shift valen solos)", SIDEBAR_W + 44, 104, 980, 128);
-                draw_hline(hdc, SIDEBAR_W + 44, 988, 132, C_BORDER_SUBTLE, 1);
+                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)", SIDEBAR_W + 44, 98, 980, 120);
+                draw_hline(hdc, SIDEBAR_W + 44, 988, 126, C_BORDER_SUBTLE, 1);
 
                 for (slot, (title, key_str)) in [
                     ("Escanear / valorar (modo activo)", &hk.scan),
                     ("Actualizar precios (poe.ninja)", &hk.refresh),
                     ("Buscar actualización (GitHub)", &hk.update),
+                    ("Price Check de objeto (global)", &hk.price_check),
                 ]
                 .iter()
                 .enumerate()
@@ -1865,11 +1932,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if hover == Some(20) { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
                 draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
 
-                // Account & public stash card
-                draw_round_box(hdc, SIDEBAR_W + 24, 310, 1008, 480, 9, C_CARD, C_BORDER_SUBTLE);
+                // Account & excluded tabs card
+                draw_round_box(hdc, SIDEBAR_W + 24, 326, 1008, 486, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 322, 980, 342);
+                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 338, 980, 358);
 
                 for (f_idx, label, rect, val, placeholder) in [
                     (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
@@ -1902,7 +1969,62 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 444, 980, 466);
+                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 454, 980, 476);
+
+                // Theme selector card
+                draw_round_box(hdc, SIDEBAR_W + 24, 498, 1008, 626, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
+                draw_text_line(hdc, "Tema visual", SIDEBAR_W + 44, 510, 980, 532);
+
+                let active_theme = crate::theme::active_theme_id();
+                for (btn_id, tid, rect, title, subtitle, sw1, sw2, sw3) in [
+                    (
+                        80usize,
+                        crate::theme::ThemeId::Obsidian,
+                        BTN_THEME_OBSIDIAN,
+                        "Obsidiana Clásica",
+                        "Negro cálido, bronce y oro PoE 2",
+                        crate::theme::PALETTE_OBSIDIAN.bg,
+                        crate::theme::PALETTE_OBSIDIAN.gold,
+                        crate::theme::PALETTE_OBSIDIAN.cyan,
+                    ),
+                    (
+                        81usize,
+                        crate::theme::ThemeId::Sakura,
+                        BTN_THEME_SAKURA,
+                        "Sakura Kawaii Dark",
+                        "Rosa sakura, lila y negro",
+                        crate::theme::PALETTE_SAKURA.bg,
+                        crate::theme::PALETTE_SAKURA.gold,
+                        crate::theme::PALETTE_SAKURA.cyan,
+                    ),
+                ] {
+                    let is_sel = active_theme == tid;
+                    let is_hov = hover == Some(btn_id);
+                    draw_round_box(
+                        hdc,
+                        rect.0,
+                        rect.1,
+                        rect.2,
+                        rect.3,
+                        8,
+                        if is_sel { C_GOLD_FILL } else if is_hov { C_ROW_HOV } else { C_INPUT },
+                        if is_sel { C_GOLD } else if is_hov { C_CYAN } else { C_BORDER },
+                    );
+                    // 3 color swatches
+                    for (si, sw) in [sw1, sw2, sw3].iter().enumerate() {
+                        let sx = rect.0 + 14 + si as i32 * 18;
+                        let sy = rect.1 + 22;
+                        draw_round_box(hdc, sx, sy, sx + 14, sy + 14, 7, *sw, C_BORDER);
+                    }
+                    SelectObject(hdc, font_bold);
+                    SetTextColor(hdc, rgb(if is_sel { C_GOLD_BRIGHT } else { C_TEXT }));
+                    draw_text_line(hdc, title, rect.0 + 76, rect.1 + 10, rect.2 - 12, rect.1 + 32);
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, subtitle, rect.0 + 76, rect.1 + 32, rect.2 - 12, rect.3 - 8);
+                }
             }
         }
     }

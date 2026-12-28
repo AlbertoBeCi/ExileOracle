@@ -38,6 +38,7 @@ const HOTKEY_SCAN_NOW: i32 = 1;
 const HOTKEY_REFRESH_PRICES: i32 = 3;
 const HOTKEY_QUIT: i32 = 4;
 const HOTKEY_CHECK_UPDATE: i32 = 5;
+const HOTKEY_PRICE_CHECK: i32 = 6;
 
 // Non-black color key so dark text/borders are never punched through
 const COLOR_KEY: u32 = 0x00030201; // BGR: R=1, G=2, B=3
@@ -61,6 +62,7 @@ pub struct HotkeyBindings {
     pub scan: String,
     pub refresh: String,
     pub update: String,
+    pub price_check: String,
 }
 
 #[derive(Clone)]
@@ -69,6 +71,7 @@ pub struct OverlayShared {
     pub force_scan_flag: Arc<std::sync::atomic::AtomicBool>,
     pub force_refresh_flag: Arc<std::sync::atomic::AtomicBool>,
     pub check_update_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub price_check_flag: Arc<std::sync::atomic::AtomicBool>,
     pub hotkeys: Arc<Mutex<HotkeyBindings>>,
     pub offset_x: i32,
 }
@@ -93,6 +96,7 @@ pub fn run_app_loop(
     }
 
     crate::gui::create_gui_window(gui_shared)?;
+    crate::price_check_ui::create_price_check_window()?;
 
     unsafe {
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
@@ -147,6 +151,7 @@ pub fn run_app_loop(
         let _ = UnregisterHotKey(hwnd, HOTKEY_SCAN_NOW);
         let _ = UnregisterHotKey(hwnd, HOTKEY_REFRESH_PRICES);
         let _ = UnregisterHotKey(hwnd, HOTKEY_CHECK_UPDATE);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_PRICE_CHECK);
         let _ = UnregisterHotKey(hwnd, HOTKEY_QUIT);
     }
 
@@ -237,6 +242,7 @@ unsafe fn unregister_action_hotkeys(hwnd: HWND) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_SCAN_NOW);
     let _ = UnregisterHotKey(hwnd, HOTKEY_REFRESH_PRICES);
     let _ = UnregisterHotKey(hwnd, HOTKEY_CHECK_UPDATE);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_PRICE_CHECK);
 }
 
 unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::GuiState>>) {
@@ -250,15 +256,16 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
                 scan: "F7".to_string(),
                 refresh: "F9".to_string(),
                 update: "F10".to_string(),
+                price_check: "Ctrl+D".to_string(),
             })
     };
 
-    let register_one = |id: i32, spec: &str, default_vk: u32| {
+    let register_one = |id: i32, spec: &str, default_mod: u32, default_vk: u32| {
         if parse_gamepad_button(spec).is_some() {
             return;
         }
         let hk = parse_hotkey(spec).unwrap_or(ParsedHotkey {
-            modifiers: 0,
+            modifiers: default_mod,
             vk: default_vk,
         });
         if hk.modifiers == 0 && is_solo_modifier_vk(hk.vk) {
@@ -279,9 +286,10 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
         }
     };
 
-    register_one(HOTKEY_SCAN_NOW, &bindings.scan, VK_F7.0 as u32);
-    register_one(HOTKEY_REFRESH_PRICES, &bindings.refresh, VK_F9.0 as u32);
-    register_one(HOTKEY_CHECK_UPDATE, &bindings.update, VK_F10.0 as u32);
+    register_one(HOTKEY_SCAN_NOW, &bindings.scan, 0, VK_F7.0 as u32);
+    register_one(HOTKEY_REFRESH_PRICES, &bindings.refresh, 0, VK_F9.0 as u32);
+    register_one(HOTKEY_CHECK_UPDATE, &bindings.update, 0, VK_F10.0 as u32);
+    register_one(HOTKEY_PRICE_CHECK, &bindings.price_check, MOD_CONTROL.0, 0x44);
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -334,6 +342,12 @@ unsafe extern "system" fn wnd_proc(
                                 .check_update_flag
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                             println!("[Hotkey F10] Comprobando actualizaciones en GitHub...");
+                        }
+                        HOTKEY_PRICE_CHECK => {
+                            shared
+                                .price_check_flag
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                            println!("[Hotkey Ctrl+D] Price Check de objeto bajo el cursor...");
                         }
                         HOTKEY_QUIT => {
                             println!("[Hotkey Ctrl+Shift+Q] Cerrando RunePolle...");
