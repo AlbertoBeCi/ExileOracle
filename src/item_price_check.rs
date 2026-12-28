@@ -354,11 +354,26 @@ pub struct ParsedItem {
     pub filter_es: bool,
     pub filter_corrupted: CorruptedFilter,
     pub filter_mutated: bool,
+    pub open_prefixes: Option<u32>,
+    pub open_suffixes: Option<u32>,
+    pub filter_empty_prefixes: Option<u32>,
+    pub filter_empty_suffixes: Option<u32>,
     pub min_armour: Option<u32>,
     pub min_evasion: Option<u32>,
     pub min_es: Option<u32>,
     pub min_dps: Option<f64>,
     pub mods: Vec<ParsedMod>,
+}
+
+pub fn max_affix_slots_for_class(item_class: &str) -> u32 {
+    let low = item_class.to_ascii_lowercase();
+    if low.contains("jewel") {
+        2
+    } else if low.contains("flask") || low.contains("charm") {
+        1
+    } else {
+        3
+    }
 }
 
 impl ParsedItem {
@@ -869,6 +884,8 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut energy_shield: Option<u32> = None;
     let mut mods: Vec<ParsedMod> = Vec::new();
     let mut saw_ilvl = false;
+    let mut prefix_headers: u32 = 0;
+    let mut suffix_headers: u32 = 0;
 
     let mut mod_sections_seen = 0usize;
     for sec in sections.iter().skip(1) {
@@ -1000,6 +1017,12 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 mutated = true;
             }
             if let Some(hdr) = parse_advanced_mod_header(line) {
+                if low.contains("prefix") {
+                    prefix_headers += 1;
+                }
+                if low.contains("suffix") {
+                    suffix_headers += 1;
+                }
                 pending_header = Some(hdr);
                 continue;
             }
@@ -1169,6 +1192,24 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let min_es = energy_shield.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
     let min_dps = total_dps.map(|v| (v * 0.90).floor().max(1.0));
 
+    let (open_prefixes, open_suffixes) = if !unidentified
+        && matches!(rarity, ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare)
+    {
+        let max_slots = max_affix_slots_for_class(&item_class);
+        if rarity == ItemRarity::Normal {
+            (Some(max_slots), Some(max_slots))
+        } else if prefix_headers > 0 || suffix_headers > 0 {
+            (
+                Some(max_slots.saturating_sub(prefix_headers)),
+                Some(max_slots.saturating_sub(suffix_headers)),
+            )
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
     Some(ParsedItem {
         item_class,
         rarity,
@@ -1202,6 +1243,10 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             CorruptedFilter::Any
         },
         filter_mutated: mutated,
+        open_prefixes,
+        open_suffixes,
+        filter_empty_prefixes: None,
+        filter_empty_suffixes: None,
         min_armour,
         min_evasion,
         min_es,
@@ -1597,6 +1642,22 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
             }));
         } else {
             stat_filters.push(json!({ "id": sid }));
+        }
+    }
+    if let Some(ep) = item.filter_empty_prefixes {
+        if ep > 0 {
+            stat_filters.push(json!({
+                "id": "pseudo.pseudo_number_of_empty_prefix_mods",
+                "value": { "min": ep }
+            }));
+        }
+    }
+    if let Some(es) = item.filter_empty_suffixes {
+        if es > 0 {
+            stat_filters.push(json!({
+                "id": "pseudo.pseudo_number_of_empty_suffix_mods",
+                "value": { "min": es }
+            }));
         }
     }
     if !stat_filters.is_empty() {
@@ -2582,5 +2643,38 @@ Corrupted";
         assert_eq!(enabled[1].tier_label.as_deref(), Some("SKL"));
         assert_eq!(enabled[2].tier_label.as_deref(), Some("VAL"));
         assert!(enabled[2].template.contains("magnitude of bleeding"));
+    }
+
+    #[test]
+    fn test_empty_prefix_and_suffix_counting_and_payload() {
+        let clip = "\
+Item Class: Amulets
+Rarity: Magic
+Athlete's Gold Amulet of Ruin
+--------
+Requires: Level 48
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Rarity }
+13(12-20)% increased Rarity of Items found
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }
++149(140-159) to maximum Life
+{ Suffix Modifier \"of Ruin\" (Tier: 2) — Critical }
+30(26-31)% increased Critical Hit Chance";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed magic amulet");
+        assert_eq!(item.open_prefixes, Some(2));
+        assert_eq!(item.open_suffixes, Some(2));
+        assert_eq!(item.filter_empty_prefixes, None);
+        assert_eq!(item.filter_empty_suffixes, None);
+
+        item.filter_empty_prefixes = Some(2);
+        item.filter_empty_suffixes = Some(1);
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#""id":"pseudo.pseudo_number_of_empty_prefix_mods","value":{"min":2}"#));
+        assert!(s.contains(r#""id":"pseudo.pseudo_number_of_empty_suffix_mods","value":{"min":1}"#));
     }
 }

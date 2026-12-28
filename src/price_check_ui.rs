@@ -116,6 +116,8 @@ enum HitAction {
     ToggleDps,
     CycleCorrupted,
     ToggleMutated,
+    CycleEmptyPrefixes,
+    CycleEmptySuffixes,
     Preset(SearchPreset),
     ToggleDropdown(OpenDropdown),
     PickCurrency(usize),
@@ -897,6 +899,36 @@ unsafe fn paint_popup(hwnd: HWND) {
             "Vaal Cultivated".into(),
             item.filter_mutated,
             HitAction::ToggleMutated,
+        ));
+    }
+    if matches!(
+        item.rarity,
+        ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare
+    ) && !item.unidentified
+    {
+        let pref_label = if let Some(n) = item.filter_empty_prefixes {
+            format!("Pref. libres: {n}+")
+        } else if let Some(open) = item.open_prefixes.filter(|&o| o > 0) {
+            format!("Pref. libres ({open})")
+        } else {
+            "Pref. libres".into()
+        };
+        prop_pills.push((
+            pref_label,
+            item.filter_empty_prefixes.is_some(),
+            HitAction::CycleEmptyPrefixes,
+        ));
+        let suf_label = if let Some(n) = item.filter_empty_suffixes {
+            format!("Suf. libres: {n}+")
+        } else if let Some(open) = item.open_suffixes.filter(|&o| o > 0) {
+            format!("Suf. libres ({open})")
+        } else {
+            "Suf. libres".into()
+        };
+        prop_pills.push((
+            suf_label,
+            item.filter_empty_suffixes.is_some(),
+            HitAction::CycleEmptySuffixes,
         ));
     }
 
@@ -1740,6 +1772,26 @@ unsafe extern "system" fn pc_wnd_proc(
                                 HitAction::ToggleMutated => {
                                     if let Some(ref mut it) = st.item {
                                         it.filter_mutated = !it.filter_mutated;
+                                    }
+                                }
+                                HitAction::CycleEmptyPrefixes => {
+                                    if let Some(ref mut it) = st.item {
+                                        let max_s = crate::item_price_check::max_affix_slots_for_class(&it.item_class);
+                                        it.filter_empty_prefixes = match it.filter_empty_prefixes {
+                                            None => Some(1),
+                                            Some(n) if n < max_s => Some(n + 1),
+                                            _ => None,
+                                        };
+                                    }
+                                }
+                                HitAction::CycleEmptySuffixes => {
+                                    if let Some(ref mut it) = st.item {
+                                        let max_s = crate::item_price_check::max_affix_slots_for_class(&it.item_class);
+                                        it.filter_empty_suffixes = match it.filter_empty_suffixes {
+                                            None => Some(1),
+                                            Some(n) if n < max_s => Some(n + 1),
+                                            _ => None,
+                                        };
                                     }
                                 }
                                 HitAction::ToggleMod(idx) => {
