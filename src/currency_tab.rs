@@ -78,7 +78,7 @@ pub const CURRENCY_SLOTS: &[CurrencySlot] = &[
     CurrencySlot { name: "Artificer's Shard", nx: 0.376, ny: 0.502 },
 ];
 
-fn px_rgb(bgra: &[u8], w: u32, h: u32, x: i32, y: i32) -> (u8, u8, u8) {
+pub(crate) fn px_rgb(bgra: &[u8], w: u32, h: u32, x: i32, y: i32) -> (u8, u8, u8) {
     if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
         return (0, 0, 0);
     }
@@ -151,7 +151,7 @@ pub fn is_currency_tab_open(bgra: &[u8], width: u32, height: u32, ocr_lines: &[O
 }
 
 /// Counts bright white stack-count pixels inside the slot's top-left number zone.
-fn count_white_digit_px(bgra: &[u8], w: u32, h: u32, x0: i32, y0: i32, nw: i32, nh: i32) -> u32 {
+pub(crate) fn count_white_digit_px(bgra: &[u8], w: u32, h: u32, x0: i32, y0: i32, nw: i32, nh: i32) -> u32 {
     let mut white = 0u32;
     for y in (y0 + 1)..(y0 + nh) {
         for x in (x0 + 1)..(x0 + nw) {
@@ -283,11 +283,11 @@ fn ncc_digit(map: &[f32; CROP_REF_W * CROP_REF_H], x: usize, y: usize, tw: usize
 fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f32; CROP_HI_W * CROP_HI_H] {
     let mut out = [0.0f32; CROP_HI_W * CROP_HI_H];
     let hf = h as f32;
-    let scale = hf / REF_H_HI;
-    let base_x = (nx * hf).floor();
-    let base_y = (ny * hf).floor();
     let exact_1to1 = (hf - REF_H_HI).abs() < 4.0;
     let use_box = hf > REF_H_HI * 1.05;
+    let scale = if use_box { hf / 995.0 } else { hf / REF_H_HI };
+    let base_x = (nx * hf).floor();
+    let base_y = (ny * hf).floor();
 
     for ry in 0..CROP_HI_H {
         for rx in 0..CROP_HI_W {
@@ -396,6 +396,15 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                 }
                 let sc = ncc_digit_hi(&map, x, y, tw, th, tpl);
                 if sc >= 0.56 {
+                    // Prevent bright crystal spikes on the right side of Essences from matching as a stray '1'
+                    if ch == b'1' && x >= 6 && x + tw < CROP_HI_W {
+                        let right_bright: usize = (y..(y + th))
+                            .filter(|&ry| map[ry * CROP_HI_W + (x + tw)] > 0.45)
+                            .count();
+                        if right_bright >= th / 2 || sc < 0.76 {
+                            continue;
+                        }
+                    }
                     let eff = sc - if ch == b'1' { 0.04 } else { 0.0 };
                     cands.push((eff, sc, x, x + tw, y, ch));
                 }
@@ -438,7 +447,7 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
 }
 
 /// Reads an exact integer stack count (1..=5000) directly from PoE 2's Fontin digits.
-fn read_stack_count_ncc(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Option<u32> {
+pub(crate) fn read_stack_count_ncc(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Option<u32> {
     if h >= 950 {
         return read_stack_count_ncc_hi(bgra, w, h, nx, ny);
     }
@@ -523,7 +532,7 @@ pub fn parse_stack_count(raw: &str) -> Option<u32> {
     }
 }
 
-fn short_badge(div: f64, ex: f64) -> String {
+pub(crate) fn short_badge(div: f64, ex: f64) -> String {
     if div >= 1.0 {
         format!("{div:.1}d")
     } else if ex >= 100.0 {

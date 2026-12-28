@@ -4,6 +4,7 @@ mod capture;
 mod charts;
 mod config;
 mod currency_tab;
+mod essence_tab;
 mod gui;
 mod ocr;
 mod overlay;
@@ -665,29 +666,42 @@ fn main() {
                         thread::sleep(Duration::from_millis(40));
                     }
 
-                    // 1) Unless explicitly running "Valorar todo (públicas)", check private Currency Tab first
-                    let private_curr = if scan_all_public {
+                    // 1) Unless explicitly running "Valorar todo (públicas)", check private Currency / Essence Tabs locally
+                    let private_local = if scan_all_public {
                         None
                     } else {
                         (|| -> Option<stash_api::StashValuation> {
                             let cap = capture::capture_primary_screen().ok()?;
                             let ocr_lines =
                                 ocr::ocr_from_bgra(&cap.bgra, cap.width, cap.height).ok()?;
-                            if !currency_tab::is_currency_tab_open(
+                            let db_guard = db_ref.read().unwrap();
+                            if currency_tab::is_currency_tab_open(
                                 &cap.bgra,
                                 cap.width,
                                 cap.height,
                                 &ocr_lines,
                             ) {
-                                return None;
-                            }
-                            let db_guard = db_ref.read().unwrap();
-                            currency_tab::analyze_currency_tab_bgra(
+                                currency_tab::analyze_currency_tab_bgra(
+                                    &cap.bgra,
+                                    cap.width,
+                                    cap.height,
+                                    &db_guard,
+                                )
+                            } else if essence_tab::is_essence_tab_open(
                                 &cap.bgra,
                                 cap.width,
                                 cap.height,
-                                &db_guard,
-                            )
+                                &ocr_lines,
+                            ) {
+                                essence_tab::analyze_essence_tab_bgra(
+                                    &cap.bgra,
+                                    cap.width,
+                                    cap.height,
+                                    &db_guard,
+                                )
+                            } else {
+                                None
+                            }
                         })()
                     };
 
@@ -703,10 +717,10 @@ fn main() {
                             },
                         )
                     } else {
-                        match private_curr {
+                        match private_local {
                             Some(val) => Ok(val),
                             None => Err(
-                                "Pestaña local no detectada (F7 solo valora en local contra poe.ninja). Usa \"Valorar todo (públicas)\" para Trade 2."
+                                "Abre Currency o Essences para valorar en local con F7 (o usa \"Valorar todo (públicas)\")."
                                     .to_string(),
                             ),
                         }
@@ -774,6 +788,8 @@ fn main() {
                             if let Ok(mut gst) = gui_ref.lock() {
                                 let (source_key, source_label) = if scan_all_public {
                                     ("public_all".to_string(), "Públicas".to_string())
+                                } else if val_for_gui.tab_filter == "Essences (privada)" {
+                                    ("essences_private".to_string(), "Essences".to_string())
                                 } else if !val_for_gui.tab_badges.is_empty() {
                                     ("currency_private".to_string(), "Currency".to_string())
                                 } else if val_for_gui.tab_filter.is_empty() {
