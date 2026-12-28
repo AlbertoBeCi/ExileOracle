@@ -271,6 +271,7 @@ fn main() {
     ));
 
     let init_history = stash_history::load_history();
+    let init_daily = stash_history::load_daily_balance();
     let init_stash_count = shared_db.read().map(|d| d.cache.stash_items.len()).unwrap_or(0);
     let gui_state = Arc::new(Mutex::new(GuiState {
         league: init_league,
@@ -283,6 +284,7 @@ fn main() {
         last_rows: Vec::new(),
         last_stash: None,
         stash_history: init_history,
+        daily_balance: init_daily,
         stash_breakdown: Vec::new(),
         logs: init_logs,
     }));
@@ -752,7 +754,6 @@ fn main() {
                                     "No hay ítems públicos sin precio en \"{tab_disp}\". Pon la pestaña pública sin precio."
                                 ));
                             }
-                            let n_items = val.items.len();
                             let breakdown = {
                                 let db_guard = db_ref.read().unwrap();
                                 stash_history::compute_category_breakdown(&val, &db_guard)
@@ -772,13 +773,37 @@ fn main() {
                             notify_overlay_update();
 
                             if let Ok(mut gst) = gui_ref.lock() {
-                                stash_history::record_snapshot(&mut gst.stash_history, &val_for_gui);
+                                let (source_key, source_label) = if scan_all_public {
+                                    ("public_all".to_string(), "Públicas".to_string())
+                                } else if !val_for_gui.tab_badges.is_empty() {
+                                    ("currency_private".to_string(), "Currency".to_string())
+                                } else if val_for_gui.tab_filter.is_empty() {
+                                    ("public_all".to_string(), "Públicas".to_string())
+                                } else {
+                                    (
+                                        format!("tab:{}", val_for_gui.tab_filter.to_lowercase()),
+                                        val_for_gui.tab_filter.clone(),
+                                    )
+                                };
+                                gst.daily_balance
+                                    .upsert(&source_key, &source_label, &val_for_gui);
+                                let _ = stash_history::save_daily_balance(&gst.daily_balance);
+                                let daily_copy = gst.daily_balance.clone();
+                                stash_history::record_daily_snapshot(
+                                    &mut gst.stash_history,
+                                    &daily_copy,
+                                );
+                                let (day_div, _, _, _) = daily_copy.totals();
                                 gst.last_stash = Some(val_for_gui);
                                 gst.stash_breakdown = breakdown;
                                 gst.last_rows = summary_rows;
                                 gst.status_kind = StatusKind::Ready;
-                                gst.status_text = format!("Alijo: {tot_fmt} ({n_items} ítems)");
-                                gst.push_log(format!("Alijo \"{tab_disp}\": {tot_fmt}"));
+                                gst.status_text = format!(
+                                    "Alijo: {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                );
+                                gst.push_log(format!(
+                                    "Alijo \"{tab_disp}\": {tot_fmt} (hoy {day_div:.2}d)"
+                                ));
                             }
                             if scan_all_public {
                                 crate::gui::reset_tab_filter();

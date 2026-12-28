@@ -66,6 +66,136 @@ pub fn save_history(list: &[StashSnapshot]) -> Result<(), String> {
     fs::write(history_path(), json).map_err(|e| format!("Error guardando historial: {e}"))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DailySourceTotal {
+    pub label: String,
+    pub total_div: f64,
+    pub total_ex: f64,
+    pub total_cha: f64,
+    pub item_count: usize,
+    pub updated_unix: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DailyBalance {
+    /// Local calendar date key (`YYYY-MM-DD`); auto-resets when day changes.
+    pub date_key: String,
+    pub sources: HashMap<String, DailySourceTotal>,
+}
+
+impl DailyBalance {
+    pub fn today_key() -> String {
+        Local::now().format("%Y-%m-%d").to_string()
+    }
+
+    pub fn ensure_today(&mut self) {
+        let today = Self::today_key();
+        if self.date_key != today {
+            self.date_key = today;
+            self.sources.clear();
+        }
+    }
+
+    pub fn upsert(&mut self, source_key: &str, label: &str, val: &StashValuation) {
+        self.ensure_today();
+        let entry = DailySourceTotal {
+            label: label.to_string(),
+            total_div: val.total_div,
+            total_ex: val.total_ex,
+            total_cha: val.total_cha,
+            item_count: val.items.len(),
+            updated_unix: Utc::now().timestamp(),
+        };
+        self.sources.insert(source_key.to_string(), entry);
+    }
+
+    pub fn clear_today(&mut self) {
+        self.date_key = Self::today_key();
+        self.sources.clear();
+    }
+
+    pub fn totals(&self) -> (f64, f64, f64, usize) {
+        let mut d = 0.0;
+        let mut e = 0.0;
+        let mut c = 0.0;
+        let mut n = 0usize;
+        for s in self.sources.values() {
+            d += s.total_div;
+            e += s.total_ex;
+            c += s.total_cha;
+            n += s.item_count;
+        }
+        (d, e, c, n)
+    }
+
+    pub fn summary_line(&self) -> String {
+        if self.sources.is_empty() {
+            return "Sin lecturas hoy".to_string();
+        }
+        let mut parts: Vec<(&String, &DailySourceTotal)> = self.sources.iter().collect();
+        parts.sort_by(|a, b| b.1.total_div.total_cmp(&a.1.total_div));
+        parts
+            .into_iter()
+            .map(|(_, s)| format!("{} {:.1}d", s.label, s.total_div))
+            .collect::<Vec<_>>()
+            .join(" + ")
+    }
+}
+
+pub fn daily_balance_path() -> PathBuf {
+    app_dir().join("daily_balance.json")
+}
+
+pub fn load_daily_balance() -> DailyBalance {
+    if let Ok(raw) = fs::read_to_string(daily_balance_path()) {
+        if let Ok(mut b) = serde_json::from_str::<DailyBalance>(&raw) {
+            b.ensure_today();
+            return b;
+        }
+    }
+    DailyBalance {
+        date_key: DailyBalance::today_key(),
+        sources: HashMap::new(),
+    }
+}
+
+pub fn save_daily_balance(b: &DailyBalance) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(b)
+        .map_err(|e| format!("Error serializando balance diario: {e}"))?;
+    fs::write(daily_balance_path(), json)
+        .map_err(|e| format!("Error guardando balance diario: {e}"))
+}
+
+pub fn record_daily_snapshot(list: &mut Vec<StashSnapshot>, balance: &DailyBalance) {
+    let (total_div, total_ex, total_cha, item_count) = balance.totals();
+    if item_count == 0 && total_div <= 0.0 {
+        return;
+    }
+    let now = Utc::now().timestamp();
+    let snap = StashSnapshot {
+        timestamp_unix: now,
+        tab_name: "Balance del día".to_string(),
+        total_div,
+        total_ex,
+        total_cha,
+        item_count,
+    };
+    if let Some(last) = list.last_mut() {
+        if last.tab_name == snap.tab_name && (now - last.timestamp_unix).abs() < 20 {
+            *last = snap;
+            let _ = save_history(list);
+            return;
+        }
+    }
+    list.push(snap);
+    if list.len() > MAX_SNAPSHOTS {
+        let drop = list.len() - MAX_SNAPSHOTS;
+        list.drain(0..drop);
+    }
+    let _ = save_history(list);
+}
+
+#[allow(dead_code)]
 pub fn record_snapshot(list: &mut Vec<StashSnapshot>, val: &StashValuation) {
     if val.items.is_empty() && val.total_div <= 0.0 {
         return;
@@ -292,5 +422,34 @@ mod tests {
         assert_eq!(slices.len(), 2);
         assert_eq!(slices[0].label, "Únicos");
         assert_eq!(slices[1].label, "Breach");
+    }
+
+    #[test]
+    fn test_daily_balance_merges_without_duplicates() {
+        let mut bal = DailyBalance::default();
+        bal.ensure_today();
+        let mk = |div: f64, label: &str| StashValuation {
+            account_name: String::new(),
+            tab_filter: label.into(),
+            league: "Standard".into(),
+            items: vec![],
+            total_div: div,
+            total_ex: div * 300.0,
+            total_cha: div * 20.0,
+            priced_count: 1,
+            unpriced_count: 0,
+            rare_count: 0,
+            total_account_unpriced: 0,
+            truncated: false,
+            tab_badges: vec![],
+        };
+        bal.upsert("currency_private", "Currency", &mk(150.0, "Currency (privada)"));
+        // Re-scanning Currency must overwrite, not double-count!
+        bal.upsert("currency_private", "Currency", &mk(160.0, "Currency (privada)"));
+        bal.upsert("public_all", "Públicas", &mk(12.5, ""));
+        let (d, _, _, _) = bal.totals();
+        assert!((d - 172.5).abs() < 1e-6);
+        assert!(bal.summary_line().contains("Currency 160.0d"));
+        assert!(bal.summary_line().contains("Públicas 12.5d"));
     }
 }

@@ -3,7 +3,7 @@ use crate::config::{format_hotkey, Config};
 use crate::overlay::HotkeyBindings;
 use crate::prices::format_div_ex_cha;
 use crate::stash_api::StashValuation;
-use crate::stash_history::{latest_delta, CategorySlice, StashSnapshot};
+use crate::stash_history::{latest_delta, CategorySlice, DailyBalance, StashSnapshot};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -101,6 +101,7 @@ pub struct GuiState {
     pub last_rows: Vec<String>,
     pub last_stash: Option<StashValuation>,
     pub stash_history: Vec<StashSnapshot>,
+    pub daily_balance: DailyBalance,
     pub stash_breakdown: Vec<CategorySlice>,
     pub logs: VecDeque<String>,
 }
@@ -164,6 +165,7 @@ const BTN_REFRESH: (i32, i32, i32, i32) = (814, 16, 912, 50); // ID 1
 const BTN_UPDATE: (i32, i32, i32, i32) = (922, 16, 1008, 50); // ID 2
 
 // Stash view interactive rects
+const BTN_RESET_DAY: (i32, i32, i32, i32) = (758, 294, 828, 326); // ID 31
 const BTN_SCAN_ALL: (i32, i32, i32, i32) = (836, 294, 992, 326); // ID 30
 const SEARCH_RECT: (i32, i32, i32, i32) = (228, 294, 512, 326); // ID 42
 const SORT_NAME_RECT: (i32, i32, i32, i32) = (228, 368, 474, 392); // ID 50
@@ -455,6 +457,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
         ActiveView::Stash => {
             if in_rect(x, y, BTN_SCAN_ALL) {
                 return Some(30);
+            }
+            if in_rect(x, y, BTN_RESET_DAY) {
+                return Some(31);
             }
             if in_rect(x, y, SEARCH_RECT) {
                 return Some(42);
@@ -761,6 +766,17 @@ unsafe extern "system" fn gui_wnd_proc(
                             30 => {
                                 cancel_capture_if_active();
                                 shared.force_scan_all_flag.store(true, Ordering::Relaxed);
+                            }
+                            31 => {
+                                cancel_capture_if_active();
+                                if let Ok(mut gst) = shared.state.lock() {
+                                    gst.daily_balance.clear_today();
+                                    let _ = crate::stash_history::save_daily_balance(&gst.daily_balance);
+                                    gst.status_kind = StatusKind::Ready;
+                                    gst.status_text = "Balance diario reiniciado".to_string();
+                                    gst.push_log("Balance del día reiniciado".to_string());
+                                }
+                                let _ = InvalidateRect(hwnd, None, false);
                             }
                             40..=42 => {
                                 cancel_capture_if_active();
@@ -1234,17 +1250,23 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, lc.0, lc.1, lc.2, lc.3, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, "Valor del alijo en el tiempo", lc.0 + 16, lc.1 + 10, lc.0 + 260, lc.1 + 32);
+                draw_text_line(hdc, "Balance total del día", lc.0 + 16, lc.1 + 10, lc.0 + 260, lc.1 + 32);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Historial guardado en stash_history.json", lc.0 + 16, lc.1 + 30, lc.0 + 260, lc.1 + 46);
+                let daily_summary = st.daily_balance.summary_line();
+                draw_text_line(hdc, &daily_summary, lc.0 + 16, lc.1 + 30, lc.2 - 156, lc.1 + 46);
 
-                let cur_div = st.last_stash.as_ref().map(|v| v.total_div).unwrap_or_else(|| {
-                    st.stash_history.last().map(|s| s.total_div).unwrap_or(0.0)
-                });
+                let (day_div, _, _, day_items) = st.daily_balance.totals();
+                let cur_div = if day_items > 0 || day_div > 0.0 {
+                    day_div
+                } else {
+                    st.last_stash.as_ref().map(|v| v.total_div).unwrap_or_else(|| {
+                        st.stash_history.last().map(|s| s.total_div).unwrap_or(0.0)
+                    })
+                };
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_right(hdc, &format!("{cur_div:.2} div"), lc.2 - 128, lc.1 + 10, lc.2 - 16, lc.1 + 32);
+                draw_text_right(hdc, &format!("{cur_div:.2} div"), lc.2 - 148, lc.1 + 10, lc.2 - 16, lc.1 + 32);
                 if let Some((dd, dp)) = latest_delta(&st.stash_history) {
                     SelectObject(hdc, font_small);
                     let dcol = if dd >= 0.0 { C_GREEN } else { C_RED };
@@ -1299,10 +1321,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let d_buf = render_donut_chart_bgra(d_size as usize, C_CARD, &st.stash_breakdown);
                 blit_bgra(hdc, d_x, d_y, d_size, d_size, &d_buf);
 
+                let donut_div = st.last_stash.as_ref().map(|v| v.total_div).unwrap_or(0.0);
                 // Donut center total
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_centered(hdc, &format!("{cur_div:.1}d"), d_x, d_y, d_x + d_size, d_y + d_size);
+                draw_text_centered(hdc, &format!("{donut_div:.1}d"), d_x, d_y, d_x + d_size, d_y + d_size);
 
                 // Legend on right of donut
                 let mut ly = rc.1 + 54;
@@ -1383,6 +1406,29 @@ unsafe fn paint_gui(hwnd: HWND) {
                 };
                 SetTextColor(hdc, rgb(if q.is_empty() && !is_ed { C_TEXT_FAINT } else { C_TEXT }));
                 draw_text_line(hdc, &s_disp, SEARCH_RECT.0 + 30, SEARCH_RECT.1, SEARCH_RECT.2 - 10, SEARCH_RECT.3);
+
+                // Subtle "Reset hoy" button next to "Valorar todo (públicas)"
+                let is_hov_rst = hover == Some(31);
+                draw_round_box(
+                    hdc,
+                    BTN_RESET_DAY.0,
+                    BTN_RESET_DAY.1,
+                    BTN_RESET_DAY.2,
+                    BTN_RESET_DAY.3,
+                    6,
+                    if is_hov_rst { C_ROW_HOV } else { C_INPUT },
+                    if is_hov_rst { C_GOLD } else { C_BORDER_SUBTLE },
+                );
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(if is_hov_rst { C_TEXT } else { C_TEXT_MUTED }));
+                draw_text_centered(
+                    hdc,
+                    "Reset hoy",
+                    BTN_RESET_DAY.0 + 2,
+                    BTN_RESET_DAY.1,
+                    BTN_RESET_DAY.2 - 2,
+                    BTN_RESET_DAY.3,
+                );
 
                 // "Valorar todo (públicas)" action button inside snapshot card
                 let is_hov_all = hover == Some(30);
@@ -1503,7 +1549,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     &cap_meta,
                     524,
                     SEARCH_RECT.1,
-                    BTN_SCAN_ALL.0 - 14,
+                    BTN_RESET_DAY.0 - 12,
                     SEARCH_RECT.3,
                 );
 
@@ -1605,8 +1651,17 @@ unsafe fn paint_gui(hwnd: HWND) {
             }
             ActiveView::Home => {
                 // Overview dashboard: 3 KPI cards + Recent activity
+                let (day_div, _, _, day_cnt) = st.daily_balance.totals();
+                let kpi_val = if day_cnt > 0 || day_div > 0.0 {
+                    format!("{day_div:.2} div")
+                } else {
+                    st.last_stash
+                        .as_ref()
+                        .map(|v| format!("{:.2} div", v.total_div))
+                        .unwrap_or_else(|| "—".into())
+                };
                 let kpis = [
-                    ("Valor del alijo", st.last_stash.as_ref().map(|v| format!("{:.2} div", v.total_div)).unwrap_or_else(|| "—".into()), C_JADE_BRIGHT),
+                    ("Balance del día", kpi_val, C_JADE_BRIGHT),
                     ("Catálogo poe.ninja", format!("{} ítems", st.stash_item_count), C_GOLD_BRIGHT),
                     ("Runeshape OCR", format!("{} ítems", st.item_count), C_CYAN_BRIGHT),
                 ];
