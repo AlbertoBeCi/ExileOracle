@@ -340,7 +340,8 @@ fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f3
             };
             let lum = (r + g + b) / 3.0;
             let sp = r.max(g).max(b) - r.min(g).min(b);
-            out[ry * CROP_HI_W + rx] = ((lum - 105.0 - sp * 0.55) / 115.0).clamp(0.0, 1.0);
+            // Stronger saturation penalty erases pale-ivory/gold crystal glare while keeping pure-white Fontin digits crisp
+            out[ry * CROP_HI_W + rx] = ((lum - 125.0 - sp * 1.15) / 100.0).clamp(0.0, 1.0);
         }
     }
     out
