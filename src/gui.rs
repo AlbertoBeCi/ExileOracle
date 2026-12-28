@@ -36,7 +36,7 @@ pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
 const WIN_W: i32 = 1040;
 const WIN_H: i32 = 696;
 const SIDEBAR_W: i32 = 192;
-const TABLE_VISIBLE: usize = 9;
+const TABLE_VISIBLE: usize = 8;
 const GUIDE_VISIBLE: usize = 8;
 
 // Warm obsidian / aged bronze / PoE 2 gold palette
@@ -118,6 +118,7 @@ impl GuiState {
 pub struct GuiShared {
     pub state: Arc<Mutex<GuiState>>,
     pub force_scan_flag: Arc<AtomicBool>,
+    pub force_scan_all_flag: Arc<AtomicBool>,
     pub force_refresh_flag: Arc<AtomicBool>,
     pub check_update_flag: Arc<AtomicBool>,
     pub hotkeys: Arc<Mutex<HotkeyBindings>>,
@@ -132,6 +133,8 @@ static LIST_SCROLL: Mutex<usize> = Mutex::new(0);
 static MAIN_SCROLL: Mutex<usize> = Mutex::new(0);
 static SORT_COL: Mutex<SortCol> = Mutex::new(SortCol::ValueDesc);
 static SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
+static TAB_FILTER: Mutex<String> = Mutex::new(String::new());
+static TAB_CHIPS: Mutex<Vec<(String, (i32, i32, i32, i32))>> = Mutex::new(Vec::new());
 static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 // 0 = account_name, 1 = stash_tab_name, 2 = stash search box
@@ -139,6 +142,10 @@ static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
 
 pub fn reset_main_scroll() {
     *MAIN_SCROLL.lock().unwrap() = 0;
+}
+
+pub fn reset_tab_filter() {
+    TAB_FILTER.lock().unwrap().clear();
 }
 
 // Sidebar navigation rects (hit IDs 100..=105)
@@ -157,10 +164,11 @@ const BTN_REFRESH: (i32, i32, i32, i32) = (814, 16, 912, 50); // ID 1
 const BTN_UPDATE: (i32, i32, i32, i32) = (922, 16, 1008, 50); // ID 2
 
 // Stash view interactive rects
-const SEARCH_RECT: (i32, i32, i32, i32) = (228, 302, 540, 334); // ID 42
-const SORT_NAME_RECT: (i32, i32, i32, i32) = (228, 344, 530, 368); // ID 50
-const SORT_QTY_RECT: (i32, i32, i32, i32) = (640, 344, 710, 368); // ID 51
-const SORT_VAL_RECT: (i32, i32, i32, i32) = (812, 344, 992, 368); // ID 52
+const BTN_SCAN_ALL: (i32, i32, i32, i32) = (836, 294, 992, 326); // ID 30
+const SEARCH_RECT: (i32, i32, i32, i32) = (228, 294, 512, 326); // ID 42
+const SORT_NAME_RECT: (i32, i32, i32, i32) = (228, 368, 474, 392); // ID 50
+const SORT_QTY_RECT: (i32, i32, i32, i32) = (576, 368, 636, 392); // ID 51
+const SORT_VAL_RECT: (i32, i32, i32, i32) = (734, 368, 992, 392); // ID 52
 
 // Settings view interactive rects
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 3] = [
@@ -445,6 +453,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
     let view = *ACTIVE_VIEW.lock().unwrap();
     match view {
         ActiveView::Stash => {
+            if in_rect(x, y, BTN_SCAN_ALL) {
+                return Some(30);
+            }
             if in_rect(x, y, SEARCH_RECT) {
                 return Some(42);
             }
@@ -456,6 +467,13 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, SORT_VAL_RECT) {
                 return Some(52);
+            }
+            if let Ok(chips) = TAB_CHIPS.lock() {
+                for (i, (_, r)) in chips.iter().enumerate() {
+                    if in_rect(x, y, *r) {
+                        return Some(60 + i);
+                    }
+                }
             }
         }
         ActiveView::Settings => {
@@ -740,10 +758,24 @@ unsafe extern "system" fn gui_wnd_proc(
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
+                            30 => {
+                                cancel_capture_if_active();
+                                shared.force_scan_all_flag.store(true, Ordering::Relaxed);
+                            }
                             40..=42 => {
                                 cancel_capture_if_active();
                                 *EDITING_FIELD.lock().unwrap() = Some(id - 40);
                                 crate::overlay::notify_suspend_hotkeys();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            60..=72 => {
+                                let idx = id - 60;
+                                if let Ok(chips) = TAB_CHIPS.lock() {
+                                    if let Some((tab_key, _)) = chips.get(idx) {
+                                        *TAB_FILTER.lock().unwrap() = tab_key.clone();
+                                        *MAIN_SCROLL.lock().unwrap() = 0;
+                                    }
+                                }
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             50 => {
@@ -1352,16 +1384,89 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if q.is_empty() && !is_ed { C_TEXT_FAINT } else { C_TEXT }));
                 draw_text_line(hdc, &s_disp, SEARCH_RECT.0 + 30, SEARCH_RECT.1, SEARCH_RECT.2 - 10, SEARCH_RECT.3);
 
-                // Filter & sort items from structured `last_stash`
+                // "Valorar todo (públicas)" action button inside snapshot card
+                let is_hov_all = hover == Some(30);
+                draw_round_box(
+                    hdc,
+                    BTN_SCAN_ALL.0,
+                    BTN_SCAN_ALL.1,
+                    BTN_SCAN_ALL.2,
+                    BTN_SCAN_ALL.3,
+                    6,
+                    if is_hov_all { C_GOLD_FILL } else { C_INPUT },
+                    if is_hov_all { C_GOLD_BRIGHT } else { C_GOLD },
+                );
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_centered(
+                    hdc,
+                    "Valorar todo (públicas)",
+                    BTN_SCAN_ALL.0 + 4,
+                    BTN_SCAN_ALL.1,
+                    BTN_SCAN_ALL.2 - 4,
+                    BTN_SCAN_ALL.3,
+                );
+
+                // Filter & sort items from structured `last_stash` (by tab chip + live search)
                 let sort_col = *SORT_COL.lock().unwrap();
+                let active_tab_filter = TAB_FILTER.lock().unwrap().clone();
                 let q_low = q.trim().to_lowercase();
+                let tab_totals = st
+                    .last_stash
+                    .as_ref()
+                    .map(|v| v.tab_totals())
+                    .unwrap_or_default();
+
+                // Interactive per-tab filter chips row (y = 334..360)
+                let mut chip_rects: Vec<(String, (i32, i32, i32, i32))> = Vec::new();
+                let mut cx = tc.0 + 16;
+                let cy0 = 334;
+                let cy1 = 359;
+                if let Some(ref val) = st.last_stash {
+                    let all_lbl = format!("Todas ({:.1}d)", val.total_div);
+                    let mut defs: Vec<(String, String)> = vec![(String::new(), all_lbl)];
+                    for (tname, tdiv, _, _, _) in tab_totals.iter().take(6) {
+                        defs.push((tname.clone(), format!("{tname} ({tdiv:.1}d)")));
+                    }
+                    for (ci, (key, lbl)) in defs.into_iter().enumerate() {
+                        let cw_chip = (lbl.chars().count() as i32 * 7 + 20).clamp(64, 152);
+                        if cx + cw_chip > tc.2 - 14 {
+                            break;
+                        }
+                        let rect = (cx, cy0, cx + cw_chip, cy1);
+                        let is_sel = active_tab_filter == key;
+                        let is_hov = hover == Some(60 + ci);
+                        draw_round_box(
+                            hdc,
+                            rect.0,
+                            rect.1,
+                            rect.2,
+                            rect.3,
+                            11,
+                            if is_sel { C_JADE_FILL } else if is_hov { C_ROW_HOV } else { C_INPUT },
+                            if is_sel { C_JADE } else if is_hov { C_GOLD } else { C_BORDER_SUBTLE },
+                        );
+                        SelectObject(hdc, font_small);
+                        SetTextColor(hdc, rgb(if is_sel { C_JADE_BRIGHT } else { C_TEXT_SOFT }));
+                        draw_text_centered(hdc, &lbl, rect.0 + 6, rect.1, rect.2 - 6, rect.3);
+                        chip_rects.push((key, rect));
+                        cx += cw_chip + 8;
+                    }
+                }
+                *TAB_CHIPS.lock().unwrap() = chip_rects;
+
                 let mut rows: Vec<&crate::stash_api::StashItem> = st
                     .last_stash
                     .as_ref()
                     .map(|v| {
                         v.items
                             .iter()
-                            .filter(|it| q_low.is_empty() || it.name.to_lowercase().contains(&q_low))
+                            .filter(|it| {
+                                (active_tab_filter.is_empty()
+                                    || it.stash_name.trim() == active_tab_filter
+                                    || (active_tab_filter == "Pública" && it.stash_name.trim().is_empty()))
+                                    && (q_low.is_empty() || it.name.to_lowercase().contains(&q_low))
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1377,41 +1482,41 @@ unsafe fn paint_gui(hwnd: HWND) {
                     SortCol::NameAsc => rows.sort_by(|a, b| a.name.cmp(&b.name)),
                 }
 
-                // Right-side capture timestamp + tab + row count info next to search
+                // Capture timestamp + filtered count between search bar and "Valorar todo" button
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                let tab_disp = st
-                    .last_stash
-                    .as_ref()
-                    .map(|v| if v.tab_filter.is_empty() { "todas" } else { v.tab_filter.as_str() })
-                    .unwrap_or("—");
+                let trunc_tag = if st.last_stash.as_ref().is_some_and(|v| v.truncated) {
+                    " · parcial"
+                } else {
+                    ""
+                };
                 let cap_meta = match st.stash_history.last() {
                     Some(last) => format!(
-                        "Capturado {}  ·  Pestaña: {tab_disp}  ·  {} filas",
+                        "{}  ·  {} filas{trunc_tag}",
                         last.date_time_label(),
                         rows.len()
                     ),
-                    None => format!("Pestaña: {tab_disp}  ·  {} filas", rows.len()),
+                    None => format!("{} filas{trunc_tag}", rows.len()),
                 };
                 draw_text_right(
                     hdc,
                     &cap_meta,
-                    552,
+                    524,
                     SEARCH_RECT.1,
-                    tc.2 - 16,
+                    BTN_SCAN_ALL.0 - 14,
                     SEARCH_RECT.3,
                 );
 
                 // Column headers
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::NameAsc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_line(hdc, "Objeto", SORT_NAME_RECT.0 + 10, 344, 530, 368);
+                draw_text_line(hdc, "Objeto", SORT_NAME_RECT.0 + 10, 368, 474, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Origen", 536, 344, 636, 368);
+                draw_text_line(hdc, "Origen", 480, 368, 572, 392);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::QtyDesc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_right(hdc, "Cant.", SORT_QTY_RECT.0, 344, SORT_QTY_RECT.2, 368);
+                draw_text_right(hdc, "Cant.", SORT_QTY_RECT.0, 368, SORT_QTY_RECT.2, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, "Unitario", 718, 344, 804, 368);
+                draw_text_right(hdc, "Unitario", 642, 368, 724, 392);
                 SetTextColor(
                     hdc,
                     rgb(if matches!(sort_col, SortCol::ValueDesc | SortCol::ValueAsc) {
@@ -1425,8 +1530,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                 } else {
                     "Valor total ▼"
                 };
-                draw_text_right(hdc, val_hdr, SORT_VAL_RECT.0, 344, tc.2 - 26, 368);
-                draw_hline(hdc, tc.0 + 12, tc.2 - 14, 370, C_BORDER_SUBTLE, 1);
+                draw_text_right(hdc, val_hdr, SORT_VAL_RECT.0, 368, tc.2 - 26, 392);
+                draw_hline(hdc, tc.0 + 12, tc.2 - 14, 394, C_BORDER_SUBTLE, 1);
 
                 // Rows
                 let max_s = rows.len().saturating_sub(TABLE_VISIBLE);
@@ -1434,7 +1539,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 *MAIN_SCROLL.lock().unwrap() = scroll;
                 let end = (scroll + TABLE_VISIBLE).min(rows.len());
 
-                let mut ry = 374;
+                let mut ry = 398;
                 for (i, item) in rows[scroll..end].iter().enumerate() {
                     if i % 2 == 1 {
                         fill_rect_rgb(hdc, tc.0 + 10, ry, tc.2 - 22, ry + 26, C_ROW_ALT);
@@ -1453,26 +1558,26 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(if item.has_price { C_TEXT } else { C_TEXT_MUTED }));
-                    draw_text_line(hdc, &item.name, tc.0 + 34, ry, 530, ry + 26);
+                    draw_text_line(hdc, &item.name, tc.0 + 34, ry, 474, ry + 26);
 
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, &item.stash_name, 536, ry, 636, ry + 26);
+                    draw_text_line(hdc, &item.stash_name, 480, ry, 572, ry + 26);
 
                     SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                    draw_text_right(hdc, &format!("{}", item.stack_size), 640, ry, 710, ry + 26);
+                    draw_text_right(hdc, &format!("{}", item.stack_size), 576, ry, 636, ry + 26);
 
                     if item.has_price {
                         let unit_ex = item.total_ex / item.stack_size.max(1) as f64;
                         SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                        draw_text_right(hdc, &format!("{unit_ex:.1} ex"), 718, ry, 804, ry + 26);
+                        draw_text_right(hdc, &format!("{unit_ex:.1} ex"), 642, ry, 724, ry + 26);
 
                         SelectObject(hdc, font_bold);
                         SetTextColor(hdc, rgb(if item.total_div >= 0.5 { C_GOLD_BRIGHT } else { C_JADE_BRIGHT }));
                         draw_text_right(
                             hdc,
                             &format_div_ex_cha(item.total_div, item.total_ex, item.total_cha),
-                            812,
+                            734,
                             ry,
                             tc.2 - 26,
                             ry + 26,
@@ -1480,7 +1585,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     } else {
                         SetTextColor(hdc, rgb(C_TEXT_FAINT));
                         let tag = if item.rarity.eq_ignore_ascii_case("rare") { "Raro" } else { "Sin precio" };
-                        draw_text_right(hdc, tag, 812, ry, tc.2 - 26, ry + 26);
+                        draw_text_right(hdc, tag, 734, ry, tc.2 - 26, ry + 26);
                     }
                     ry += 26;
                 }
@@ -1489,14 +1594,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
                     let msg = if st.last_stash.is_none() {
-                        "Pulsa Valorar alijo (F7) para leer tu Currency Tab privada o tu pestaña pública."
+                        "Pulsa Valorar alijo (F7) para tu pestaña actual o Valorar todo (públicas) para un balance global."
                     } else {
-                        "Ningún objeto coincide con la búsqueda."
+                        "Ningún objeto coincide con el filtro actual."
                     };
-                    draw_text_centered(hdc, msg, tc.0 + 20, 400, tc.2 - 20, 480);
+                    draw_text_centered(hdc, msg, tc.0 + 20, 420, tc.2 - 20, 500);
                 }
 
-                draw_scrollbar(hdc, tc.2 - 16, 376, tc.3 - 10, rows.len(), TABLE_VISIBLE, scroll, C_JADE);
+                draw_scrollbar(hdc, tc.2 - 16, 400, tc.3 - 10, rows.len(), TABLE_VISIBLE, scroll, C_JADE);
             }
             ActiveView::Home => {
                 // Overview dashboard: 3 KPI cards + Recent activity

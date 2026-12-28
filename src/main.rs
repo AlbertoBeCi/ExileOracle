@@ -230,6 +230,7 @@ fn main() {
 
     let shared_db = Arc::new(RwLock::new(db));
     let force_scan_flag = Arc::new(AtomicBool::new(false));
+    let force_scan_all_flag = Arc::new(AtomicBool::new(false));
     let force_refresh_flag = Arc::new(AtomicBool::new(false));
     let check_update_flag = Arc::new(AtomicBool::new(false));
 
@@ -405,6 +406,7 @@ fn main() {
         let state_ref = Arc::clone(&overlay_state);
         let gui_ref = Arc::clone(&gui_state);
         let force_scan = Arc::clone(&force_scan_flag);
+        let force_scan_all = Arc::clone(&force_scan_all_flag);
         let force_refresh = Arc::clone(&force_refresh_flag);
         let check_update = Arc::clone(&check_update_flag);
         let hotkeys_ref = Arc::clone(&hotkeys);
@@ -468,7 +470,9 @@ fn main() {
 
                 if pinned_until_click {
                     thread::sleep(Duration::from_millis(30));
-                    if !force_scan.load(Ordering::Relaxed) {
+                    if !force_scan.load(Ordering::Relaxed)
+                        && !force_scan_all.load(Ordering::Relaxed)
+                    {
                         let input_down = if pinned_is_temple {
                             capture::is_escape_down()
                         } else {
@@ -557,13 +561,16 @@ fn main() {
                     }
                 } else {
                     thread::sleep(Duration::from_millis(50));
-                    if !force_scan.load(Ordering::Relaxed) {
+                    if !force_scan.load(Ordering::Relaxed)
+                        && !force_scan_all.load(Ordering::Relaxed)
+                    {
                         continue;
                     }
                 }
 
+                let scan_all_public = force_scan_all.swap(false, Ordering::Relaxed);
                 force_scan.store(false, Ordering::Relaxed);
-                let (scan_mode, account_name, stash_tab_name, league_now) = {
+                let (mut scan_mode, account_name, stash_tab_name, league_now) = {
                     let c = cfg_ref.lock().unwrap();
                     let lg = db_ref
                         .read()
@@ -576,6 +583,9 @@ fn main() {
                         lg,
                     )
                 };
+                if scan_all_public {
+                    scan_mode = "stash".to_string();
+                }
 
                 if scan_mode == "stash" {
                     let needs_catalog = db_ref
@@ -649,27 +659,55 @@ fn main() {
                         thread::sleep(Duration::from_millis(40));
                     }
 
-                    // 1) Try PRIVATE Currency Tab screenshot valuation first (keeps right-click working!)
-                    let private_curr = (|| -> Option<stash_api::StashValuation> {
-                        let cap = capture::capture_primary_screen().ok()?;
-                        let ocr_lines = ocr::ocr_from_bgra(&cap.bgra, cap.width, cap.height).ok()?;
-                        if !currency_tab::is_currency_tab_open(&cap.bgra, cap.width, cap.height, &ocr_lines) {
-                            return None;
-                        }
-                        let db_guard = db_ref.read().unwrap();
-                        currency_tab::analyze_currency_tab_bgra(&cap.bgra, cap.width, cap.height, &db_guard)
-                    })();
-
-                    let res = match private_curr {
-                        Some(val) => Ok(val),
-                        None => {
+                    // 1) Unless explicitly running "Valorar todo (públicas)", check private Currency Tab first
+                    let private_curr = if scan_all_public {
+                        None
+                    } else {
+                        (|| -> Option<stash_api::StashValuation> {
+                            let cap = capture::capture_primary_screen().ok()?;
+                            let ocr_lines =
+                                ocr::ocr_from_bgra(&cap.bgra, cap.width, cap.height).ok()?;
+                            if !currency_tab::is_currency_tab_open(
+                                &cap.bgra,
+                                cap.width,
+                                cap.height,
+                                &ocr_lines,
+                            ) {
+                                return None;
+                            }
                             let db_guard = db_ref.read().unwrap();
-                            stash_api::fetch_and_value_stash(
-                                &account_name,
-                                &stash_tab_name,
-                                &league_now,
+                            currency_tab::analyze_currency_tab_bgra(
+                                &cap.bgra,
+                                cap.width,
+                                cap.height,
                                 &db_guard,
                             )
+                        })()
+                    };
+
+                    let res = if scan_all_public {
+                        let db_guard = db_ref.read().unwrap();
+                        let gui_prog = Arc::clone(&gui_ref);
+                        stash_api::fetch_and_value_all_public_stashes(
+                            &account_name,
+                            &league_now,
+                            &db_guard,
+                            |msg| {
+                                set_status_and_log(&gui_prog, StatusKind::Busy, msg, None);
+                            },
+                        )
+                    } else {
+                        match private_curr {
+                            Some(val) => Ok(val),
+                            None => {
+                                let db_guard = db_ref.read().unwrap();
+                                stash_api::fetch_and_value_stash(
+                                    &account_name,
+                                    &stash_tab_name,
+                                    &league_now,
+                                    &db_guard,
+                                )
+                            }
                         }
                     };
                     match res {
@@ -741,6 +779,9 @@ fn main() {
                                 gst.status_kind = StatusKind::Ready;
                                 gst.status_text = format!("Alijo: {tot_fmt} ({n_items} ítems)");
                                 gst.push_log(format!("Alijo \"{tab_disp}\": {tot_fmt}"));
+                            }
+                            if scan_all_public {
+                                crate::gui::reset_tab_filter();
                             }
                             crate::gui::reset_main_scroll();
                             crate::gui::notify_gui_update();
@@ -1062,6 +1103,7 @@ fn main() {
     let gui_shared = GuiShared {
         state: gui_state,
         force_scan_flag,
+        force_scan_all_flag,
         force_refresh_flag,
         check_update_flag,
         hotkeys,

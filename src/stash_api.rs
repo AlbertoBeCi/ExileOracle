@@ -137,6 +137,32 @@ impl StashValuation {
     pub fn total_formatted(&self) -> String {
         format_div_ex_cha(self.total_div, self.total_ex, self.total_cha)
     }
+
+    /// Returns `(tab_name, total_div, total_ex, total_cha, item_count)` sorted by `total_div` desc.
+    pub fn tab_totals(&self) -> Vec<(String, f64, f64, f64, usize)> {
+        let mut map: std::collections::HashMap<String, (f64, f64, f64, usize)> =
+            std::collections::HashMap::new();
+        for it in &self.items {
+            let key = if it.stash_name.trim().is_empty() {
+                "Pública".to_string()
+            } else {
+                it.stash_name.trim().to_string()
+            };
+            let entry = map.entry(key).or_insert((0.0, 0.0, 0.0, 0));
+            if it.has_price {
+                entry.0 += it.total_div;
+                entry.1 += it.total_ex;
+                entry.2 += it.total_cha;
+            }
+            entry.3 += 1;
+        }
+        let mut out: Vec<(String, f64, f64, f64, usize)> = map
+            .into_iter()
+            .map(|(k, (d, e, c, n))| (k, d, e, c, n))
+            .collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -154,6 +180,18 @@ struct SearchQuery<'a> {
 #[derive(Debug, Serialize)]
 struct SearchFilters<'a> {
     trade_filters: TradeFiltersWrap<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    type_filters: Option<TypeFiltersWrap<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct TypeFiltersWrap<'a> {
+    filters: TypeFiltersInner<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct TypeFiltersInner<'a> {
+    category: OptionValue<'a>,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,7 +202,8 @@ struct TradeFiltersWrap<'a> {
 #[derive(Debug, Serialize)]
 struct TradeFiltersInner<'a> {
     account: InputValue<'a>,
-    sale_type: OptionValue<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sale_type: Option<OptionValue<'a>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -371,11 +410,13 @@ fn build_client() -> Result<Client, String> {
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))
 }
 
-fn post_search(
+fn post_search_filtered(
     client: &Client,
     league: &str,
     account_name: &str,
     order: &str,
+    sale_type: Option<&str>,
+    category: Option<&str>,
 ) -> Result<(SearchResponse, u64), String> {
     let url = format!(
         "https://www.pathofexile.com/api/trade2/search/poe2/{}",
@@ -390,9 +431,14 @@ fn post_search(
                         account: InputValue {
                             input: account_name.trim(),
                         },
-                        sale_type: OptionValue { option: "unpriced" },
+                        sale_type: sale_type.map(|option| OptionValue { option }),
                     },
                 },
+                type_filters: category.map(|option| TypeFiltersWrap {
+                    filters: TypeFiltersInner {
+                        category: OptionValue { option },
+                    },
+                }),
             },
         },
         sort: SearchSort { indexed: order },
@@ -431,6 +477,15 @@ fn post_search(
         .json()
         .map_err(|e| format!("Respuesta inválida de Trade 2 (search): {e}"))?;
     Ok((parsed, wait))
+}
+
+fn post_search(
+    client: &Client,
+    league: &str,
+    account_name: &str,
+    order: &str,
+) -> Result<(SearchResponse, u64), String> {
+    post_search_filtered(client, league, account_name, order, Some("unpriced"), None)
 }
 
 fn fetch_batch(
@@ -570,6 +625,174 @@ pub fn fetch_and_value_stash(
         tab_name,
         league,
         total_account_unpriced,
+        truncated,
+        db,
+    ))
+}
+
+/// Queries ALL public stash tabs (priced + unpriced) for `account_name` in `league`.
+/// Automatically segments by item category if total > 100 items, respecting GGG rate limits.
+pub fn fetch_and_value_all_public_stashes<F>(
+    account_name: &str,
+    league: &str,
+    db: &PriceDb,
+    mut on_progress: F,
+) -> Result<StashValuation, String>
+where
+    F: FnMut(String),
+{
+    let acct = account_name.trim();
+    if acct.is_empty() {
+        return Err("Configura tu cuenta PoE 2 (Nombre#1234) en la pestaña Ajustes.".to_string());
+    }
+    if !acct.contains('#') {
+        return Err(format!(
+            "La cuenta \"{acct}\" no incluye #número. Usa el formato Nombre#1234."
+        ));
+    }
+    let client = build_client()?;
+    on_progress("Consultando todas las pestañas públicas…".to_string());
+
+    let (first, first_wait) = post_search_filtered(&client, league, acct, "desc", None, None)?;
+    let total_all = first.total;
+    if first.result.is_empty() {
+        return Ok(value_entries(&[], acct, "", league, 0, false, db));
+    }
+
+    let mut entries = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    let fetch_unique = |query_id: &str,
+                        ids: Vec<String>,
+                        label: &str,
+                        seen: &mut HashSet<String>,
+                        acc: &mut Vec<RawStashEntry>,
+                        prog: &mut F|
+     -> Result<(), String> {
+        let fresh: Vec<String> = ids
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .take(MAX_FETCH_IDS_PER_SEARCH)
+            .collect();
+        let total_fresh = fresh.len();
+        for (ci, chunk) in fresh.chunks(FETCH_CHUNK_SIZE).enumerate() {
+            prog(format!(
+                "Leyendo {label}: {}/{} ({} ítems total)…",
+                ((ci + 1) * FETCH_CHUNK_SIZE).min(total_fresh),
+                total_fresh,
+                acc.len()
+            ));
+            let (batch, wait) = fetch_batch(&client, query_id, chunk)?;
+            acc.extend(batch);
+            if wait > 0 {
+                thread::sleep(Duration::from_secs(wait.min(6)));
+            } else {
+                thread::sleep(Duration::from_millis(380));
+            }
+        }
+        Ok(())
+    };
+
+    // Fast path: <= 50 items total across all public tabs
+    fetch_unique(
+        &first.id,
+        first.result,
+        "pestañas",
+        &mut seen_ids,
+        &mut entries,
+        &mut on_progress,
+    )?;
+
+    let mut truncated = false;
+    if total_all > seen_ids.len() {
+        if first_wait > 0 {
+            thread::sleep(Duration::from_secs(first_wait.min(10)));
+        } else {
+            thread::sleep(Duration::from_millis(900));
+        }
+        if total_all <= 100 {
+            let (oldest, _) = post_search_filtered(&client, league, acct, "asc", None, None)?;
+            fetch_unique(
+                &oldest.id,
+                oldest.result,
+                "pestañas (resto)",
+                &mut seen_ids,
+                &mut entries,
+                &mut on_progress,
+            )?;
+            truncated = total_all > seen_ids.len();
+        } else {
+            // Segment by Trade 2 category so we safely cover hundreds of public items
+            const CATS: &[(&str, &str)] = &[
+                ("currency", "Divisas"),
+                ("gem", "Gemas"),
+                ("accessory", "Accesorios"),
+                ("armour", "Armaduras"),
+                ("weapon", "Armas"),
+                ("jewel", "Joyas"),
+                ("flask", "Frascos"),
+                ("map", "Mapas/Tablets"),
+            ];
+            for &(cat_id, cat_label) in CATS {
+                if seen_ids.len() >= total_all {
+                    break;
+                }
+                on_progress(format!(
+                    "Explorando {cat_label} ({} / {total_all})…",
+                    seen_ids.len()
+                ));
+                let Ok((resp_desc, wait_d)) =
+                    post_search_filtered(&client, league, acct, "desc", None, Some(cat_id))
+                else {
+                    // Skip unsupported/rejected category gracefully without aborting total valuation
+                    continue;
+                };
+                if !resp_desc.result.is_empty() {
+                    let cat_total = resp_desc.total;
+                    fetch_unique(
+                        &resp_desc.id,
+                        resp_desc.result,
+                        cat_label,
+                        &mut seen_ids,
+                        &mut entries,
+                        &mut on_progress,
+                    )?;
+                    if cat_total > 50 {
+                        if wait_d > 0 {
+                            thread::sleep(Duration::from_secs(wait_d.min(8)));
+                        } else {
+                            thread::sleep(Duration::from_millis(850));
+                        }
+                        if let Ok((resp_asc, _)) =
+                            post_search_filtered(&client, league, acct, "asc", None, Some(cat_id))
+                        {
+                            fetch_unique(
+                                &resp_asc.id,
+                                resp_asc.result,
+                                cat_label,
+                                &mut seen_ids,
+                                &mut entries,
+                                &mut on_progress,
+                            )?;
+                        }
+                    }
+                }
+                if wait_d > 0 {
+                    thread::sleep(Duration::from_secs(wait_d.min(8)));
+                } else {
+                    thread::sleep(Duration::from_millis(700));
+                }
+            }
+            truncated = total_all > seen_ids.len();
+        }
+    }
+
+    Ok(value_entries(
+        &entries,
+        acct,
+        "",
+        league,
+        total_all,
         truncated,
         db,
     ))
@@ -764,6 +987,12 @@ mod tests {
         assert_eq!(val.items.len(), 2);
         assert_eq!(val.priced_count, 2);
         assert!((val.total_ex - 160.0).abs() < 1e-6);
+
+        let tabs = val.tab_totals();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].0, "Dump2"); // 1 div > 10 ex
+        assert_eq!(tabs[1].0, "Dump1");
+        assert_eq!(tabs[0].4, 1);
     }
 
     #[test]
