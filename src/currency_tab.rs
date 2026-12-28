@@ -406,9 +406,12 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                             continue;
                         }
                     }
-                    // A real '2' has a solid horizontal bottom bar reaching bottom-right; a '7' is empty there
+                    // Geometric disambiguators for the top confusion pairs in PoE 2's Fontin font:
+                    //   2 <-> 7  (horizontal bottom bar reaching right edge)
+                    //   3 <-> 5  (upper-left stem belongs to 5; upper-right curve belongs to 3)
+                    //   6 <-> 5/3 (lower-left closed loop belongs to 6)
                     let mut final_ch = ch;
-                    if ch == b'7' {
+                    if ch == b'7' || ch == b'2' {
                         let has_bottom_right_bar = (y + th - 2..(y + th + 1).min(CROP_HI_H)).any(|ry| {
                             let right_cnt = ((x + tw / 2)..(x + tw + 1).min(CROP_HI_W))
                                 .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.45)
@@ -417,9 +420,43 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                         });
                         if has_bottom_right_bar {
                             final_ch = b'2';
+                        } else if ch == b'2' {
+                            let has_full_bot = (y + th - 2..(y + th + 1).min(CROP_HI_H)).any(|ry| {
+                                (x..(x + tw + 1).min(CROP_HI_W))
+                                    .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.45)
+                                    .count()
+                                    >= 4
+                            });
+                            if !has_full_bot {
+                                final_ch = b'7';
+                            }
+                        }
+                    } else if ch == b'3' || ch == b'5' {
+                        let ul_stem = (y + 1..(y + 4).min(CROP_HI_H))
+                            .filter(|&ry| map[ry * CROP_HI_W + x] > 0.45)
+                            .count();
+                        let ll_loop = (y + th.saturating_sub(4)..(y + th.saturating_sub(1)).min(CROP_HI_H))
+                            .filter(|&ry| map[ry * CROP_HI_W + x] > 0.45)
+                            .count();
+                        if ll_loop >= 2 && ul_stem >= 2 {
+                            final_ch = b'6';
+                        } else if ch == b'3' && ul_stem >= 2 {
+                            final_ch = b'5';
+                        } else if ch == b'5' && ul_stem == 0 {
+                            final_ch = b'3';
+                        }
+                    } else if ch == b'6' {
+                        let ll_loop = (y + th.saturating_sub(4)..(y + th.saturating_sub(1)).min(CROP_HI_H))
+                            .filter(|&ry| map[ry * CROP_HI_W + x] > 0.45)
+                            .count();
+                        if ll_loop == 0 {
+                            let ul_stem = (y + 1..(y + 4).min(CROP_HI_H))
+                                .filter(|&ry| map[ry * CROP_HI_W + x] > 0.45)
+                                .count();
+                            final_ch = if ul_stem >= 2 { b'5' } else { b'3' };
                         }
                     }
-                    let eff = sc - if final_ch == b'1' { 0.04 } else { 0.0 };
+                    let eff = sc - if final_ch == b'1' { 0.07 } else { 0.0 };
                     cands.push((eff, sc, x, x + tw, y, final_ch));
                 }
             }
@@ -911,5 +948,58 @@ mod tests {
         assert_eq!(find("Scroll of Wisdom"), Some(545));
         assert_eq!(find("Regal Shard"), Some(9));
         assert_eq!(find("Chance Shard"), Some(4));
+    }
+
+    #[test]
+    fn test_live_2x_breach_crop_1440p() {
+        let p = Path::new(r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1798422407386_ec4e1e7f.jpg");
+        if !p.exists() {
+            return;
+        }
+        ocr::init_winrt();
+        let abs = std::fs::canonicalize(p).unwrap();
+        let clean = abs.to_string_lossy().strip_prefix(r"\\?\").unwrap_or(&abs.to_string_lossy()).to_string();
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(clean)).unwrap().get().unwrap();
+        let stream = file.OpenAsync(FileAccessMode::Read).unwrap().get().unwrap();
+        let decoder = BitmapDecoder::CreateAsync(&stream).unwrap().get().unwrap();
+        let iw = decoder.PixelWidth().unwrap();
+        let ih = decoder.PixelHeight().unwrap();
+        let raw = decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                &BitmapTransform::new().unwrap(),
+                windows::Graphics::Imaging::ExifOrientationMode::IgnoreExifOrientation,
+                windows::Graphics::Imaging::ColorManagementMode::DoNotColorManage,
+            )
+            .unwrap()
+            .get()
+            .unwrap()
+            .DetachPixelData()
+            .unwrap();
+        let src = raw.as_slice();
+        // Embed crop into 3440x1440 canvas so 2x Breach badge center (107.5, 330.5) lands on exact slot center
+        // Breach is col 1 (0.3103, 0.5878), badge = (x0 + 31, y0 + 56) -> x0=76, y0=274 inside crop
+        let ox = (0.3103f32 * 1440.0).round() as i32 - 76;
+        let oy = (0.5878f32 * 1440.0).round() as i32 - 274;
+        let (cw, ch) = (3440u32, 1440u32);
+        let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+        for y in 0..ih as i32 {
+            let dy = y + oy;
+            if dy < 0 || dy >= ch as i32 {
+                continue;
+            }
+            for x in 0..iw as i32 {
+                let dx = x + ox;
+                if dx < 0 || dx >= cw as i32 {
+                    continue;
+                }
+                let si = ((y as u32 * iw + x as u32) * 4) as usize;
+                let di = ((dy as u32 * cw + dx as u32) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+        let got = read_stack_count_ncc(&canvas, cw, ch, 0.3103, 0.5878);
+        assert_eq!(got, Some(2), "live 2x Breach must read as 2, never 7");
     }
 }
