@@ -1,13 +1,16 @@
-//! Exiled-Exchange-2-style single-item Price Check (`Ctrl+D`) for Path of Exile 2.
+//! Single-item Price Check (`Ctrl+D`) for Path of Exile 2 (Exiled Exchange 2 / PoE Overlay II style).
 //!
 //! - Phase 1 (instant, 0 ms): local `poe.ninja` lookup (`PriceDb`) for Currency, Essences,
 //!   Runes, Fragments, Uniques, Omens, Catalysts, etc.
-//! - Phase 2 (live Trade 2): parses PoE 2 clipboard item text (`Item Class`, `Rarity`, DPS,
-//!   defenses, ilvl, Implicit/Explicit/Fractured/Enchant/Rune mods), maps mods against GGG's
-//!   cached `/api/trade2/data/stats` catalog, and runs interactive filtered Trade 2 queries.
+//! - Phase 2 (live Trade 2): parses both normal (`Ctrl+C`) and Advanced Mod Descriptions
+//!   (`Ctrl+Alt+C` with `{ Prefix Modifier ... (Tier: N) }` and `(200-224)` roll ranges),
+//!   computes pseudo-stats (total Life, total Elemental Resistance), supports property filters
+//!   (iLvL, Rune Sockets, Quality, Armour/EV/ES/DPS, Corrupted), 3 presets (Precio rápido,
+//!   Coincidencia exacta, Amplio -10%), 3 Trade 2 dropdowns (Currency, Buy Mode, Indexed Time),
+//!   and calculates an estimated market value (median + P25-P75 range).
 
 use crate::config::app_dir;
-use crate::prices::{url_encode, PriceDb};
+use crate::prices::{url_encode, CurrencyRates, PriceDb};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,7 +20,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const TRADE_UA: &str = "RunePOE2/1.1.0 (contact: github.com/AlbertoBeCi/RunePOE2)";
+const TRADE_UA: &str = "RunePOE2/1.2.0 (contact: github.com/AlbertoBeCi/RunePOE2)";
 const STATS_CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,7 @@ impl ItemRarity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModKind {
+    Pseudo,
     Explicit,
     Implicit,
     Fractured,
@@ -59,6 +63,7 @@ pub enum ModKind {
 impl ModKind {
     pub fn group_key(self) -> &'static str {
         match self {
+            Self::Pseudo => "pseudo",
             Self::Explicit => "explicit",
             Self::Implicit => "implicit",
             Self::Fractured => "fractured",
@@ -71,6 +76,7 @@ impl ModKind {
 
     pub fn tag(self) -> &'static str {
         match self {
+            Self::Pseudo => "TOT",
             Self::Explicit => "EXP",
             Self::Implicit => "IMP",
             Self::Fractured => "FRC",
@@ -82,16 +88,225 @@ impl ModKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorruptedFilter {
+    Any,
+    Yes,
+    No,
+}
+
+impl CorruptedFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Any => Self::Yes,
+            Self::Yes => Self::No,
+            Self::No => Self::Any,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Corrupto: Cualq.",
+            Self::Yes => "Corrupto: Sí",
+            Self::No => "Corrupto: No",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchPreset {
+    QuickPrice,
+    ExactMatch,
+    Broad10,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrencyFilter {
+    ExaltedEquiv,
+    ExaltedOrDivine,
+    Exalted,
+    Chaos,
+    Annul,
+    Divine,
+}
+
+impl CurrencyFilter {
+    pub const ALL: [CurrencyFilter; 6] = [
+        Self::ExaltedEquiv,
+        Self::ExaltedOrDivine,
+        Self::Exalted,
+        Self::Chaos,
+        Self::Annul,
+        Self::Divine,
+    ];
+
+    pub fn api_option(self) -> Option<&'static str> {
+        match self {
+            Self::ExaltedEquiv => None,
+            Self::ExaltedOrDivine => Some("exalted_divine"),
+            Self::Exalted => Some("exalted"),
+            Self::Chaos => Some("chaos"),
+            Self::Annul => Some("annul"),
+            Self::Divine => Some("divine"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ExaltedEquiv => "Exalted Orb Equivalent",
+            Self::ExaltedOrDivine => "Exalted or Divine Orbs",
+            Self::Exalted => "Exalted Orb",
+            Self::Chaos => "Chaos Orb",
+            Self::Annul => "Orb of Annulment",
+            Self::Divine => "Divine Orb",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::ExaltedEquiv => "Exalted Equiv.",
+            Self::ExaltedOrDivine => "Ex / Div",
+            Self::Exalted => "Exalted Orb",
+            Self::Chaos => "Chaos Orb",
+            Self::Annul => "Annulment",
+            Self::Divine => "Divine Orb",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Securable, // Instant Buyout Only (Ange) — DEFAULT
+    Available, // Instant Buyout and In Person Trade
+    Online,    // In Person Trade Only
+    Any,       // Any
+}
+
+impl SearchMode {
+    pub const ALL: [SearchMode; 4] = [
+        Self::Available,
+        Self::Securable,
+        Self::Online,
+        Self::Any,
+    ];
+
+    pub fn api_status(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Securable => "securable",
+            Self::Online => "online",
+            Self::Any => "any",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Available => "Instant Buyout and In Person",
+            Self::Securable => "Instant Buyout Only",
+            Self::Online => "In Person Trade Only",
+            Self::Any => "Any",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Available => "Instant + Online",
+            Self::Securable => "Instant Buyout",
+            Self::Online => "In Person",
+            Self::Any => "Any",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexedFilter {
+    AnyTime,
+    Hours3,
+    Hours12,
+    Day1,
+    Days3,
+    Week1,
+    Month1,
+}
+
+impl IndexedFilter {
+    pub const ALL: [IndexedFilter; 7] = [
+        Self::AnyTime,
+        Self::Hours3,
+        Self::Hours12,
+        Self::Day1,
+        Self::Days3,
+        Self::Week1,
+        Self::Month1,
+    ];
+
+    pub fn api_option(self) -> Option<&'static str> {
+        match self {
+            Self::AnyTime => None,
+            Self::Hours3 => Some("3hours"),
+            Self::Hours12 => Some("12hours"),
+            Self::Day1 => Some("1day"),
+            Self::Days3 => Some("3days"),
+            Self::Week1 => Some("1week"),
+            Self::Month1 => Some("1month"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AnyTime => "Any Time",
+            Self::Hours3 => "Up to 3 Hours Ago",
+            Self::Hours12 => "Up to 12 Hours Ago",
+            Self::Day1 => "Up to a Day Ago",
+            Self::Days3 => "Up to 3 Days Ago",
+            Self::Week1 => "Up to a Week Ago",
+            Self::Month1 => "Up to 1 Month Ago",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::AnyTime => "Any Time",
+            Self::Hours3 => "3 Horas",
+            Self::Hours12 => "12 Horas",
+            Self::Day1 => "1 Día",
+            Self::Days3 => "3 Días",
+            Self::Week1 => "1 Semana",
+            Self::Month1 => "1 Mes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SearchOptions {
+    pub currency: CurrencyFilter,
+    pub mode: SearchMode,
+    pub indexed: IndexedFilter,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            currency: CurrencyFilter::ExaltedEquiv,
+            mode: SearchMode::Securable, // Instant Buyout Only by default
+            indexed: IndexedFilter::AnyTime,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct ParsedMod {
     pub raw_text: String,
+    pub clean_text: String,
     pub template: String,
     pub kind: ModKind,
+    pub tier_label: Option<String>, // e.g. "P2", "S3"
     pub value: Option<f64>,
     pub min_filter: Option<f64>,
     pub stat_id: Option<String>,
     pub enabled: bool,
+    pub is_primary: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -102,7 +317,9 @@ pub struct ParsedItem {
     pub name: String,
     pub base_type: String,
     pub ilvl: Option<u32>,
+    pub req_level: Option<u32>,
     pub quality: Option<u32>,
+    pub rune_sockets: Option<u32>,
     pub stack_size: u32,
     pub corrupted: bool,
     pub phys_dps: Option<f64>,
@@ -111,9 +328,20 @@ pub struct ParsedItem {
     pub armour: Option<u32>,
     pub evasion: Option<u32>,
     pub energy_shield: Option<u32>,
-    pub filter_dps: bool,
-    pub filter_ilvl: bool,
+    // Toggleable property filters
     pub filter_base: bool,
+    pub filter_ilvl: bool,
+    pub filter_sockets: bool,
+    pub filter_quality: bool,
+    pub filter_dps: bool,
+    pub filter_armour: bool,
+    pub filter_evasion: bool,
+    pub filter_es: bool,
+    pub filter_corrupted: CorruptedFilter,
+    pub min_armour: Option<u32>,
+    pub min_evasion: Option<u32>,
+    pub min_es: Option<u32>,
+    pub min_dps: Option<f64>,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -125,6 +353,38 @@ impl ParsedItem {
             self.name.clone()
         } else {
             self.base_type.clone()
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: SearchPreset) {
+        let factor = match preset {
+            SearchPreset::ExactMatch => 1.0,
+            SearchPreset::Broad10 => 0.90,
+            SearchPreset::QuickPrice => 0.90,
+        };
+        for m in &mut self.mods {
+            if let Some(v) = m.value {
+                m.min_filter = Some(if v > 0.0 {
+                    (v * factor).floor().max(1.0)
+                } else {
+                    v
+                });
+            }
+            if preset == SearchPreset::QuickPrice {
+                m.enabled = m.stat_id.is_some() && m.is_primary;
+            }
+        }
+        if let Some(ar) = self.armour {
+            self.min_armour = Some(((ar as f64) * factor).floor().max(1.0) as u32);
+        }
+        if let Some(ev) = self.evasion {
+            self.min_evasion = Some(((ev as f64) * factor).floor().max(1.0) as u32);
+        }
+        if let Some(es) = self.energy_shield {
+            self.min_es = Some(((es as f64) * factor).floor().max(1.0) as u32);
+        }
+        if let Some(dps) = self.total_dps {
+            self.min_dps = Some((dps * factor).floor().max(1.0));
         }
     }
 }
@@ -145,6 +405,15 @@ pub struct MarketListing {
     pub indexed_ago: String,
     pub is_ange: bool,
     pub ilvl: Option<u32>,
+    pub quality: Option<u32>,
+    pub account: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PriceEstimate {
+    pub headline: String,
+    pub range_text: String,
+    pub confidence: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -154,47 +423,81 @@ pub struct TradeSearchResult {
     pub query_id: String,
     pub trade_url: String,
     pub listings: Vec<MarketListing>,
+    pub estimate: Option<PriceEstimate>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchMode {
-    Available, // Instant Buyout + Online (default, like Exiled Exchange 2)
-    Securable, // Instant Buyout (Ange) only
-    Online,    // In-person online only
+/// Strips PoE 2 Advanced Mod Description roll ranges like `(200-224)` or `(3-5)` or `(12-18)-(24-36)`.
+pub fn strip_roll_ranges(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '(' {
+            // Find matching ')'
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ')') {
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let inner_trim = inner.trim();
+                let is_range = !inner_trim.is_empty()
+                    && inner_trim.chars().any(|c| c.is_ascii_digit())
+                    && inner_trim.chars().all(|c| {
+                        c.is_ascii_digit() || matches!(c, '-' | '.' | '+' | '%' | ' ' | '–')
+                    });
+                if is_range {
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-impl SearchMode {
-    pub fn api_status(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Securable => "securable",
-            Self::Online => "online",
-        }
+/// Parses `{ Prefix Modifier "Rapturous" (Tier: 2) — Life }` -> `Some((ModKind::Explicit, Some("P2")))`
+fn parse_advanced_mod_header(line: &str) -> Option<(ModKind, Option<String>)> {
+    let t = line.trim();
+    if !(t.starts_with('{') && t.ends_with('}')) {
+        return None;
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Available => "Todos",
-            Self::Securable => "Ange",
-            Self::Online => "Online",
-        }
+    let low = t.to_ascii_lowercase();
+    let tier_num = low.find("tier:").and_then(|pos| parse_first_u32(&low[pos + 5..]));
+    if low.contains("implicit modifier") {
+        return Some((ModKind::Implicit, Some("IMP".to_string())));
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Available => Self::Securable,
-            Self::Securable => Self::Online,
-            Self::Online => Self::Available,
-        }
+    if low.contains("rune modifier") || low.contains("augment modifier") {
+        return Some((ModKind::Rune, Some("RUN".to_string())));
     }
+    if low.contains("enchant") {
+        return Some((ModKind::Enchant, Some("ENC".to_string())));
+    }
+    if low.contains("fractured") {
+        let lbl = tier_num.map(|n| format!("F{n}"));
+        return Some((ModKind::Fractured, lbl));
+    }
+    if low.contains("desecrated") {
+        let lbl = tier_num.map(|n| format!("D{n}"));
+        return Some((ModKind::Desecrated, lbl));
+    }
+    if low.contains("prefix modifier") {
+        let lbl = tier_num.map(|n| format!("P{n}"));
+        return Some((ModKind::Explicit, lbl));
+    }
+    if low.contains("suffix modifier") {
+        let lbl = tier_num.map(|n| format!("S{n}"));
+        return Some((ModKind::Explicit, lbl));
+    }
+    if low.contains("crafted") {
+        return Some((ModKind::Crafted, Some("CRF".to_string())));
+    }
+    Some((ModKind::Explicit, tier_num.map(|n| format!("T{n}"))))
 }
 
 /// Normalizes a PoE 2 mod string into a GGG Trade 2 stat template key:
-/// `"+84 to maximum Life"` -> `"# to maximum life"`
+/// `"+210(200-224) to maximum Life"` -> `"# to maximum life"`
 /// `"Adds 12 to 24 Fire Damage"` -> `"adds # to # fire damage"`
 pub fn normalize_mod_template(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
-    // Strip trailing PoE 2 tags like "(implicit)", "(fractured)", "(enchant)", "(rune)", "(desecrated)"
+    let mut s = strip_roll_ranges(raw);
     for tag in [
         "(implicit)",
         "(fractured)",
@@ -209,7 +512,6 @@ pub fn normalize_mod_template(raw: &str) -> String {
             s = s.trim_end().to_string();
         }
     }
-    // Replace numeric tokens (including optional leading +/- and decimals) with `#`
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0usize;
@@ -240,10 +542,11 @@ pub fn normalize_mod_template(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Extracts all numeric values from a mod line and returns their average (or single value).
+/// Extracts all numeric values from a cleaned mod line and returns their average (or single value).
 pub fn extract_mod_value(raw: &str) -> Option<f64> {
+    let cleaned = strip_roll_ranges(raw);
     let mut nums = Vec::new();
-    let bytes = raw.as_bytes();
+    let bytes = cleaned.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
@@ -256,7 +559,7 @@ pub fn extract_mod_value(raw: &str) -> Option<f64> {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
-            if let Ok(v) = raw[start..i].parse::<f64>() {
+            if let Ok(v) = cleaned[start..i].parse::<f64>() {
                 nums.push(v);
             }
         } else {
@@ -295,7 +598,6 @@ fn parse_first_f64(s: &str) -> Option<f64> {
 }
 
 fn parse_damage_ranges_avg(val_part: &str) -> f64 {
-    // Handles "120-210 (augmented)" or "15-30 (augmented), 20-40 (augmented)"
     let mut total = 0.0;
     for chunk in val_part.split(',') {
         let mut nums = Vec::new();
@@ -321,11 +623,7 @@ fn parse_damage_ranges_avg(val_part: &str) -> f64 {
     total
 }
 
-fn should_auto_enable_mod(template: &str, rarity: ItemRarity) -> bool {
-    if rarity != ItemRarity::Rare {
-        return false;
-    }
-    let t = template;
+fn is_high_value_template(t: &str) -> bool {
     t.contains("maximum life")
         || t.contains("maximum energy shield")
         || t.contains("spirit")
@@ -336,6 +634,7 @@ fn should_auto_enable_mod(template: &str, rarity: ItemRarity) -> bool {
         || t.contains("cast speed")
         || t.contains("critical")
         || t.contains("rarity of items found")
+        || t.contains("armour also applies")
         || t.contains("increased physical damage")
         || t.contains("adds # to #")
 }
@@ -345,7 +644,113 @@ fn clean_superior(s: &str) -> String {
     t.strip_prefix("Superior ").unwrap_or(t).to_string()
 }
 
-/// Parses a Path of Exile 2 `Ctrl+C` item description into structured data.
+fn count_rune_sockets(rest: &str) -> u32 {
+    rest.chars().filter(|&c| c == 'S' || c == 'R' || c == 'G' || c == 'B' || c == 'W').count() as u32
+}
+
+/// Computes PoE 2 pseudo-stats (total Life, total Elemental Resistance, individual res totals)
+/// from the parsed mods and prepends the most useful ones.
+fn compute_pseudo_mods(mods: &[ParsedMod], rarity: ItemRarity) -> Vec<ParsedMod> {
+    let mut total_life = 0.0f64;
+    let mut life_parts = 0usize;
+    let mut fire_res = 0.0f64;
+    let mut cold_res = 0.0f64;
+    let mut light_res = 0.0f64;
+    let mut chaos_res = 0.0f64;
+    let mut ele_parts = 0usize;
+
+    for m in mods {
+        if m.kind == ModKind::Pseudo {
+            continue;
+        }
+        let Some(v) = m.value else { continue };
+        let t = m.template.as_str();
+        if t == "# to maximum life" {
+            total_life += v;
+            life_parts += 1;
+        } else if t == "#% to fire resistance" {
+            fire_res += v;
+            ele_parts += 1;
+        } else if t == "#% to cold resistance" {
+            cold_res += v;
+            ele_parts += 1;
+        } else if t == "#% to lightning resistance" {
+            light_res += v;
+            ele_parts += 1;
+        } else if t == "#% to all elemental resistances" {
+            fire_res += v;
+            cold_res += v;
+            light_res += v;
+            ele_parts += 1;
+        } else if t == "#% to fire and cold resistances" {
+            fire_res += v;
+            cold_res += v;
+            ele_parts += 1;
+        } else if t == "#% to fire and lightning resistances" {
+            fire_res += v;
+            light_res += v;
+            ele_parts += 1;
+        } else if t == "#% to cold and lightning resistances" {
+            cold_res += v;
+            light_res += v;
+            ele_parts += 1;
+        } else if t == "#% to chaos resistance" {
+            chaos_res += v;
+        }
+    }
+
+    let mut out = Vec::new();
+    let total_ele = fire_res + cold_res + light_res;
+
+    if total_life > 0.0 && life_parts >= 1 {
+        let min_v = (total_life * 0.90).floor().max(1.0);
+        out.push(ParsedMod {
+            raw_text: format!("{total_life:.0} total maximum Life"),
+            clean_text: format!("{total_life:.0} total maximum Life"),
+            template: "# total maximum life".to_string(),
+            kind: ModKind::Pseudo,
+            tier_label: Some("TOT".to_string()),
+            value: Some(total_life),
+            min_filter: Some(min_v),
+            stat_id: Some("pseudo.pseudo_total_life".to_string()),
+            enabled: rarity == ItemRarity::Rare,
+            is_primary: true,
+        });
+    }
+    if total_ele > 0.0 && ele_parts >= 1 {
+        let min_v = (total_ele * 0.90).floor().max(1.0);
+        out.push(ParsedMod {
+            raw_text: format!("{total_ele:.0}% total Elemental Resistance"),
+            clean_text: format!("{total_ele:.0}% total Elemental Resistance"),
+            template: "#% total elemental resistance".to_string(),
+            kind: ModKind::Pseudo,
+            tier_label: Some("TOT".to_string()),
+            value: Some(total_ele),
+            min_filter: Some(min_v),
+            stat_id: Some("pseudo.pseudo_total_elemental_resistance".to_string()),
+            enabled: rarity == ItemRarity::Rare,
+            is_primary: true,
+        });
+    }
+    if chaos_res > 0.0 {
+        let min_v = (chaos_res * 0.90).floor().max(1.0);
+        out.push(ParsedMod {
+            raw_text: format!("{chaos_res:.0}% total to Chaos Resistance"),
+            clean_text: format!("{chaos_res:.0}% total to Chaos Resistance"),
+            template: "#% total to chaos resistance".to_string(),
+            kind: ModKind::Pseudo,
+            tier_label: Some("TOT".to_string()),
+            value: Some(chaos_res),
+            min_filter: Some(min_v),
+            stat_id: Some("pseudo.pseudo_total_chaos_resistance".to_string()),
+            enabled: false,
+            is_primary: false,
+        });
+    }
+    out
+}
+
+/// Parses a Path of Exile 2 `Ctrl+C` or `Ctrl+Alt+C` item description into structured data.
 pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     if !normalized.contains("Rarity:") && !normalized.contains("Item Class:") {
@@ -400,7 +805,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     };
 
     let mut ilvl: Option<u32> = None;
+    let mut req_level: Option<u32> = None;
     let mut quality: Option<u32> = None;
+    let mut rune_sockets: Option<u32> = None;
     let mut stack_size: u32 = 1;
     let mut corrupted = false;
     let mut phys_avg = 0.0f64;
@@ -413,7 +820,6 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let mut saw_ilvl = false;
 
     for sec in sections.iter().skip(1) {
-        // Single-line metadata sections
         if sec.len() == 1 && sec[0].eq_ignore_ascii_case("Corrupted") {
             corrupted = true;
             continue;
@@ -421,14 +827,25 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         if sec.len() == 1 && sec[0].eq_ignore_ascii_case("Unidentified") {
             continue;
         }
-        if sec[0].starts_with("Requirements:") || sec[0].starts_with("Sockets:") {
-            continue;
-        }
         if sec[0].starts_with("Note:") || sec[0].starts_with("Place into") {
             continue;
         }
+        if sec[0].starts_with("Requirements:") || sec[0].starts_with("Requires:") {
+            for &l in sec {
+                if let Some(pos) = l.find("Level") {
+                    req_level = parse_first_u32(&l[pos + 5..]);
+                }
+            }
+            continue;
+        }
+        if sec[0].starts_with("Sockets:") {
+            let cnt = count_rune_sockets(sec[0].trim_start_matches("Sockets:"));
+            if cnt > 0 {
+                rune_sockets = Some(cnt);
+            }
+            continue;
+        }
 
-        // Check if this is a property / stats block
         let mut is_prop_sec = false;
         for &line in sec {
             if let Some(rest) = line.strip_prefix("Item Level:") {
@@ -437,6 +854,17 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 is_prop_sec = true;
             } else if let Some(rest) = line.strip_prefix("Quality:") {
                 quality = parse_first_u32(rest);
+                is_prop_sec = true;
+            } else if let Some(rest) = line.strip_prefix("Sockets:") {
+                let cnt = count_rune_sockets(rest);
+                if cnt > 0 {
+                    rune_sockets = Some(cnt);
+                }
+                is_prop_sec = true;
+            } else if let Some(rest) = line.strip_prefix("Requires:") {
+                if let Some(pos) = rest.find("Level") {
+                    req_level = parse_first_u32(&rest[pos + 5..]);
+                }
                 is_prop_sec = true;
             } else if let Some(rest) = line.strip_prefix("Stack Size:") {
                 if let Some(n) = parse_first_u32(rest) {
@@ -479,10 +907,12 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             continue;
         }
 
-        // Skip Unique flavor text (usually appears after explicit mods & has no numbers or starts with quotes)
+        // Skip Unique flavor text
         if rarity == ItemRarity::Unique
             && !mods.is_empty()
-            && sec.iter().all(|l| extract_mod_value(l).is_none() && !l.contains('('))
+            && sec
+                .iter()
+                .all(|l| extract_mod_value(l).is_none() && !l.contains('(') && !l.starts_with('{'))
         {
             continue;
         }
@@ -490,59 +920,105 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
             continue;
         }
 
+        let mut pending_header: Option<(ModKind, Option<String>)> = None;
         for &line in sec {
-            let low = line.to_ascii_lowercase();
-            if low.starts_with("right click")
-                || low.starts_with("shift click")
-                || low.starts_with("can be")
-                || low.starts_with("corrupted")
-                || low.starts_with("mirrored")
-                || low.starts_with("grants skill:")
-            {
-                if low == "corrupted" {
-                    corrupted = true;
-                }
+            if let Some(hdr) = parse_advanced_mod_header(line) {
+                pending_header = Some(hdr);
                 continue;
             }
-            let kind = if low.ends_with("(implicit)") {
-                ModKind::Implicit
+            let low = line.to_ascii_lowercase();
+            if low.starts_with("requires:")
+                || low.starts_with("right click")
+                || low.starts_with("shift click")
+                || low.starts_with("can be")
+                || low.starts_with("mirrored")
+                || low.starts_with("grants skill:")
+                || low.starts_with("(") && low.ends_with(")")
+            {
+                continue;
+            }
+            if low == "corrupted" {
+                corrupted = true;
+                continue;
+            }
+
+            let (kind, tier_label) = if let Some((hk, ht)) = pending_header.clone() {
+                (hk, ht)
+            } else if low.ends_with("(implicit)") {
+                (ModKind::Implicit, Some("IMP".to_string()))
             } else if low.ends_with("(fractured)") {
-                ModKind::Fractured
+                (ModKind::Fractured, Some("FRC".to_string()))
             } else if low.ends_with("(enchant)") {
-                ModKind::Enchant
+                (ModKind::Enchant, Some("ENC".to_string()))
             } else if low.ends_with("(rune)") {
-                ModKind::Rune
+                (ModKind::Rune, Some("RUN".to_string()))
             } else if low.ends_with("(crafted)") {
-                ModKind::Crafted
+                (ModKind::Crafted, Some("CRF".to_string()))
             } else if low.ends_with("(desecrated)") {
-                ModKind::Desecrated
+                (ModKind::Desecrated, Some("DES".to_string()))
             } else {
-                ModKind::Explicit
+                (ModKind::Explicit, None)
             };
-            let template = normalize_mod_template(line);
+
+            let clean_text = strip_roll_ranges(line);
+            let template = normalize_mod_template(&clean_text);
             if template.len() < 4 {
                 continue;
             }
-            let val = extract_mod_value(line);
+            let val = extract_mod_value(&clean_text);
             let min_filter = val.map(|v| {
                 if v > 0.0 {
-                    (v * 0.85).floor().max(1.0)
+                    (v * 0.90).floor().max(1.0)
                 } else {
                     v
                 }
             });
-            let enabled = should_auto_enable_mod(&template, rarity);
+            let is_primary = is_high_value_template(&template) && kind != ModKind::Rune;
             mods.push(ParsedMod {
                 raw_text: line.to_string(),
+                clean_text,
                 template,
                 kind,
+                tier_label,
                 value: val,
                 min_filter,
                 stat_id: None,
-                enabled,
+                enabled: false,
+                is_primary,
             });
         }
     }
+
+    // Prepend pseudo-stats (total Life, total Elemental Resistance, Chaos Res)
+    let pseudos = compute_pseudo_mods(&mods, rarity);
+    let has_pseudo_life = pseudos
+        .iter()
+        .any(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_life"));
+    let has_pseudo_ele = pseudos
+        .iter()
+        .any(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"));
+
+    // For Quick Price default: if pseudo Life/EleRes are enabled, don't also double-enable raw life/ele res
+    let mut extra_enabled = 0usize;
+    for m in &mut mods {
+        if rarity == ItemRarity::Rare && m.is_primary {
+            let covered_by_pseudo = (has_pseudo_life && m.template == "# to maximum life")
+                || (has_pseudo_ele
+                    && (m.template.contains("fire resistance")
+                        || m.template.contains("cold resistance")
+                        || m.template.contains("lightning resistance")
+                        || m.template.contains("elemental resistance")));
+            if !covered_by_pseudo && extra_enabled < 2 {
+                m.enabled = true;
+                extra_enabled += 1;
+            } else if covered_by_pseudo {
+                m.is_primary = false;
+            }
+        }
+    }
+
+    let mut all_mods = pseudos;
+    all_mods.extend(mods);
 
     let phys_dps = if phys_avg > 0.0 && aps > 0.0 {
         Some((phys_avg * aps * 10.0).round() / 10.0)
@@ -560,16 +1036,10 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         None
     };
 
-    // Keep at most 4 auto-enabled mods so the initial Rare query isn't overly restrictive
-    let mut enabled_cnt = 0usize;
-    for m in &mut mods {
-        if m.enabled {
-            enabled_cnt += 1;
-            if enabled_cnt > 4 {
-                m.enabled = false;
-            }
-        }
-    }
+    let min_armour = armour.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
+    let min_evasion = evasion.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
+    let min_es = energy_shield.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
+    let min_dps = total_dps.map(|v| (v * 0.90).floor().max(1.0));
 
     Some(ParsedItem {
         item_class,
@@ -577,7 +1047,9 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         name,
         base_type,
         ilvl,
+        req_level,
         quality,
+        rune_sockets,
         stack_size,
         corrupted,
         phys_dps,
@@ -586,10 +1058,20 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         armour,
         evasion,
         energy_shield,
-        filter_dps: total_dps.is_some() && rarity == ItemRarity::Rare,
-        filter_ilvl: false,
         filter_base: rarity == ItemRarity::Unique,
-        mods,
+        filter_ilvl: false,
+        filter_sockets: false,
+        filter_quality: false,
+        filter_dps: total_dps.is_some() && rarity == ItemRarity::Rare,
+        filter_armour: armour.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
+        filter_evasion: evasion.map_or(false, |v| v >= 400) && rarity == ItemRarity::Rare,
+        filter_es: energy_shield.map_or(false, |v| v >= 150) && rarity == ItemRarity::Rare,
+        filter_corrupted: CorruptedFilter::Any,
+        min_armour,
+        min_evasion,
+        min_es,
+        min_dps,
+        mods: all_mods,
     })
 }
 
@@ -628,7 +1110,6 @@ pub fn lookup_local_price(item: &ParsedItem, db: &PriceDb) -> Option<LocalPriceM
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StatsCacheFile {
     updated_at_unix: u64,
-    /// Map: `"group|normalized_template"` -> `"explicit.stat_..."`
     by_group_template: HashMap<String, String>,
 }
 
@@ -721,8 +1202,15 @@ impl Trade2StatsDb {
         if let Some(id) = self.by_group_template.get(&primary) {
             return Some(id.clone());
         }
-        // Fallback: try explicit, then implicit, then rune
-        for grp in ["explicit", "implicit", "fractured", "enchant", "rune"] {
+        for grp in [
+            "explicit",
+            "implicit",
+            "fractured",
+            "enchant",
+            "rune",
+            "desecrated",
+            "crafted",
+        ] {
             let k = format!("{grp}|{template}");
             if let Some(id) = self.by_group_template.get(&k) {
                 return Some(id.clone());
@@ -733,6 +1221,9 @@ impl Trade2StatsDb {
 
     pub fn bind_item_mods(&self, item: &mut ParsedItem) {
         for m in &mut item.mods {
+            if m.stat_id.is_some() {
+                continue; // Pseudo stats already have their official GGG ID
+            }
             m.stat_id = self.resolve_mod(m.kind, &m.template);
             if m.stat_id.is_none() {
                 m.enabled = false;
@@ -789,10 +1280,10 @@ pub fn item_class_to_trade_category(item_class: &str) -> Option<&'static str> {
     }
 }
 
-/// Builds the official Trade 2 JSON search payload for a single parsed item.
-pub fn build_item_search_payload(item: &ParsedItem, mode: SearchMode) -> Value {
+/// Builds the official Trade 2 JSON search payload for a single parsed item + 3 dropdown options.
+pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Value {
     let mut query = serde_json::Map::new();
-    query.insert("status".into(), json!({ "option": mode.api_status() }));
+    query.insert("status".into(), json!({ "option": opts.mode.api_status() }));
 
     match item.rarity {
         ItemRarity::Unique => {
@@ -817,7 +1308,7 @@ pub fn build_item_search_payload(item: &ParsedItem, mode: SearchMode) -> Value {
 
     let mut filters = serde_json::Map::new();
 
-    // Type / category / ilvl filter
+    // Type / category / ilvl / quality
     let mut type_inner = serde_json::Map::new();
     if item.rarity != ItemRarity::Unique && !item.filter_base {
         if let Some(cat) = item_class_to_trade_category(&item.item_class) {
@@ -829,19 +1320,71 @@ pub fn build_item_search_payload(item: &ParsedItem, mode: SearchMode) -> Value {
             type_inner.insert("ilvl".into(), json!({ "min": ilvl }));
         }
     }
+    if item.filter_quality {
+        if let Some(q) = item.quality {
+            type_inner.insert("quality".into(), json!({ "min": q }));
+        }
+    }
     if !type_inner.is_empty() {
         filters.insert("type_filters".into(), json!({ "filters": type_inner }));
     }
 
-    // Weapon DPS filter
+    // Equipment filters (DPS, Armour, Evasion, ES, Rune Sockets)
+    let mut eq_inner = serde_json::Map::new();
     if item.filter_dps {
-        if let Some(dps) = item.total_dps {
-            let min_dps = (dps * 0.85).floor().max(1.0);
-            filters.insert(
-                "equipment_filters".into(),
-                json!({ "filters": { "dps": { "min": min_dps } } }),
-            );
+        if let Some(dps) = item.min_dps.or(item.total_dps) {
+            eq_inner.insert("dps".into(), json!({ "min": dps }));
         }
+    }
+    if item.filter_armour {
+        if let Some(ar) = item.min_armour.or(item.armour) {
+            eq_inner.insert("ar".into(), json!({ "min": ar }));
+        }
+    }
+    if item.filter_evasion {
+        if let Some(ev) = item.min_evasion.or(item.evasion) {
+            eq_inner.insert("ev".into(), json!({ "min": ev }));
+        }
+    }
+    if item.filter_es {
+        if let Some(es) = item.min_es.or(item.energy_shield) {
+            eq_inner.insert("es".into(), json!({ "min": es }));
+        }
+    }
+    if item.filter_sockets {
+        if let Some(rs) = item.rune_sockets {
+            eq_inner.insert("rune_sockets".into(), json!({ "min": rs }));
+        }
+    }
+    if !eq_inner.is_empty() {
+        filters.insert("equipment_filters".into(), json!({ "filters": eq_inner }));
+    }
+
+    // Misc filters (Corrupted)
+    let mut misc_inner = serde_json::Map::new();
+    match item.filter_corrupted {
+        CorruptedFilter::Yes => {
+            misc_inner.insert("corrupted".into(), json!({ "option": "true" }));
+        }
+        CorruptedFilter::No => {
+            misc_inner.insert("corrupted".into(), json!({ "option": "false" }));
+        }
+        CorruptedFilter::Any => {}
+    }
+    if !misc_inner.is_empty() {
+        filters.insert("misc_filters".into(), json!({ "filters": misc_inner }));
+    }
+
+    // Trade filters (Currency + Indexed Time)
+    let mut trade_inner = serde_json::Map::new();
+    if let Some(cur_opt) = opts.currency.api_option() {
+        trade_inner.insert("price".into(), json!({ "option": cur_opt }));
+    }
+    if let Some(idx_opt) = opts.indexed.api_option() {
+        trade_inner.insert("indexed".into(), json!({ "option": idx_opt }));
+    }
+    if !trade_inner.is_empty() {
+        filters.insert("trade_filters".into(), json!({ "filters": trade_inner }));
     }
 
     // Stat filters
@@ -879,8 +1422,66 @@ pub fn build_item_search_payload(item: &ParsedItem, mode: SearchMode) -> Value {
     })
 }
 
+fn listing_to_div(lst: &MarketListing, rates: &CurrencyRates) -> Option<f64> {
+    if lst.price_amount <= 0.0 {
+        return None;
+    }
+    let ex_per_div = rates.exalted_per_divine.max(1.0);
+    let cha_per_div = rates.chaos_per_divine.max(1.0);
+    match lst.price_currency.as_str() {
+        "div" => Some(lst.price_amount),
+        "ex" => Some(lst.price_amount / ex_per_div),
+        "cha" => Some(lst.price_amount / cha_per_div),
+        _ => None,
+    }
+}
+
+/// Computes median + P25–P75 market estimate (in `div` or `ex`) from live Trade 2 listings.
+pub fn estimate_market_value(
+    listings: &[MarketListing],
+    rates: &CurrencyRates,
+) -> Option<PriceEstimate> {
+    let mut divs: Vec<f64> = listings
+        .iter()
+        .filter_map(|l| listing_to_div(l, rates))
+        .collect();
+    if divs.is_empty() {
+        return None;
+    }
+    divs.sort_by(|a, b| a.total_cmp(b));
+    let n = divs.len();
+    let median = divs[n / 2];
+    let p25 = divs[n / 4];
+    let p75 = divs[(n * 3 / 4).min(n - 1)];
+    let ex_per_div = rates.exalted_per_divine.max(1.0);
+    let confidence = if n >= 10 {
+        "Alta"
+    } else if n >= 4 {
+        "Moderada"
+    } else {
+        "Baja"
+    };
+
+    if median >= 0.45 {
+        Some(PriceEstimate {
+            headline: format!("≈ {:.2} div", median),
+            range_text: format!("Rango: {:.2}–{:.2} div", p25, p75),
+            confidence,
+        })
+    } else {
+        Some(PriceEstimate {
+            headline: format!("≈ {:.0} ex", (median * ex_per_div).round()),
+            range_text: format!(
+                "Rango: {:.0}–{:.0} ex",
+                (p25 * ex_per_div).round(),
+                (p75 * ex_per_div).round()
+            ),
+            confidence,
+        })
+    }
+}
+
 fn format_indexed_ago(iso: &str) -> String {
-    // Minimal RFC3339 parser for "YYYY-MM-DDTHH:MM:SSZ"
     if iso.len() < 19 {
         return "-".to_string();
     }
@@ -890,7 +1491,6 @@ fn format_indexed_ago(iso: &str) -> String {
     let hh: i64 = iso[11..13].parse().unwrap_or(0);
     let mm: i64 = iso[14..16].parse().unwrap_or(0);
     let ss: i64 = iso[17..19].parse().unwrap_or(0);
-    // Civil date to days since 1970-01-01 (Howard Hinnant algorithm)
     let y_adj = if mo <= 2 { y - 1 } else { y };
     let era = y_adj.div_euclid(400);
     let yoe = y_adj.rem_euclid(400);
@@ -923,11 +1523,29 @@ fn short_currency(cur: &str) -> String {
     }
 }
 
-/// Phase 2: Executes a live Trade 2 search + fetch for the given parsed item and returns top 10 listings.
+fn extract_quality_from_item_json(item: &Value) -> Option<u32> {
+    let props = item.get("properties")?.as_array()?;
+    for p in props {
+        if p.get("name").and_then(|v| v.as_str()) == Some("Quality") {
+            let val = p
+                .get("values")?
+                .as_array()?
+                .first()?
+                .as_array()?
+                .first()?
+                .as_str()?;
+            return parse_first_u32(val);
+        }
+    }
+    None
+}
+
+/// Phase 2: Executes a live Trade 2 search + fetch (up to 20 listings) and estimates market value.
 pub fn query_trade2_for_item(
     item: &ParsedItem,
     league: &str,
-    mode: SearchMode,
+    opts: SearchOptions,
+    rates: &CurrencyRates,
 ) -> Result<TradeSearchResult, String> {
     let client = Client::builder()
         .user_agent(TRADE_UA)
@@ -939,7 +1557,7 @@ pub fn query_trade2_for_item(
         "https://www.pathofexile.com/api/trade2/search/poe2/{}",
         url_encode(league)
     );
-    let payload = build_item_search_payload(item, mode);
+    let payload = build_item_search_payload(item, opts);
     let resp = client
         .post(&url)
         .header("Accept", "application/json")
@@ -971,7 +1589,7 @@ pub fn query_trade2_for_item(
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .take(10)
+                .take(20)
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
@@ -983,64 +1601,84 @@ pub fn query_trade2_for_item(
             query_id,
             trade_url,
             listings: Vec::new(),
+            estimate: None,
         });
     }
 
-    let fetch_url = format!(
-        "https://www.pathofexile.com/api/trade2/fetch/{}?query={}",
-        ids.join(","),
-        url_encode(&query_id)
-    );
-    let fresp = client
-        .get(&fetch_url)
-        .header("Accept", "application/json")
-        .send()
-        .map_err(|e| format!("Error fetch Trade 2: {e}"))?;
-    if !fresp.status().is_success() {
-        return Err(format!("Trade 2 fetch HTTP {}", fresp.status()));
-    }
-    let fbody: Value = fresp.json().map_err(|e| format!("JSON fetch: {e}"))?;
     let mut listings = Vec::new();
-    if let Some(arr) = fbody.get("result").and_then(|v| v.as_array()) {
-        for entry in arr {
-            let Some(lst) = entry.get("listing") else {
-                continue;
-            };
-            let Some(price) = lst.get("price") else {
-                continue;
-            };
-            let amount = price.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let cur = price
-                .get("currency")
-                .and_then(|v| v.as_str())
-                .map(short_currency)
-                .unwrap_or_else(|| "?".to_string());
-            let indexed = lst
-                .get("indexed")
-                .and_then(|v| v.as_str())
-                .map(format_indexed_ago)
-                .unwrap_or_else(|| "-".to_string());
-            let is_ange = lst.get("fee").is_some();
-            let ilvl = entry
-                .get("item")
-                .and_then(|i| i.get("ilvl"))
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32);
-            listings.push(MarketListing {
-                price_amount: amount,
-                price_currency: cur,
-                indexed_ago: indexed,
-                is_ange,
-                ilvl,
-            });
+    for (ci, chunk) in ids.chunks(10).enumerate() {
+        if ci > 0 {
+            thread::sleep(Duration::from_millis(350));
+        }
+        let fetch_url = format!(
+            "https://www.pathofexile.com/api/trade2/fetch/{}?query={}",
+            chunk.join(","),
+            url_encode(&query_id)
+        );
+        let fresp = client
+            .get(&fetch_url)
+            .header("Accept", "application/json")
+            .send()
+            .map_err(|e| format!("Error fetch Trade 2: {e}"))?;
+        if !fresp.status().is_success() {
+            if listings.is_empty() {
+                return Err(format!("Trade 2 fetch HTTP {}", fresp.status()));
+            }
+            break;
+        }
+        let fbody: Value = fresp.json().map_err(|e| format!("JSON fetch: {e}"))?;
+        if let Some(arr) = fbody.get("result").and_then(|v| v.as_array()) {
+            for entry in arr {
+                let Some(lst) = entry.get("listing") else {
+                    continue;
+                };
+                let Some(price) = lst.get("price") else {
+                    continue;
+                };
+                let amount = price.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let cur = price
+                    .get("currency")
+                    .and_then(|v| v.as_str())
+                    .map(short_currency)
+                    .unwrap_or_else(|| "?".to_string());
+                let indexed = lst
+                    .get("indexed")
+                    .and_then(|v| v.as_str())
+                    .map(format_indexed_ago)
+                    .unwrap_or_else(|| "-".to_string());
+                let is_ange = lst.get("fee").is_some();
+                let account = lst
+                    .get("account")
+                    .and_then(|a| a.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let ilvl = entry
+                    .get("item")
+                    .and_then(|i| i.get("ilvl"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let quality = entry.get("item").and_then(extract_quality_from_item_json);
+                listings.push(MarketListing {
+                    price_amount: amount,
+                    price_currency: cur,
+                    indexed_ago: indexed,
+                    is_ange,
+                    ilvl,
+                    quality,
+                    account,
+                });
+            }
         }
     }
 
+    let estimate = estimate_market_value(&listings, rates);
     Ok(TradeSearchResult {
         total,
         query_id,
         trade_url,
         listings,
+        estimate,
     })
 }
 
@@ -1073,15 +1711,14 @@ pub fn copy_item_under_cursor() -> Option<String> {
 
         // Release 'D' (in case Ctrl+D is still physically held) and send Ctrl+C cleanly
         let inputs = [
-            mk_key(0x44, true),       // D up
+            mk_key(0x44, true),
             mk_key(VK_CONTROL.0, false),
-            mk_key(0x43, false),      // C down
-            mk_key(0x43, true),       // C up
+            mk_key(0x43, false),
+            mk_key(0x43, true),
             mk_key(VK_CONTROL.0, true),
         ];
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
 
-        // Wait up to 240 ms for PoE 2 to populate the clipboard
         for _ in 0..12 {
             thread::sleep(Duration::from_millis(20));
             if GetClipboardSequenceNumber() != before_seq {
@@ -1094,7 +1731,6 @@ pub fn copy_item_under_cursor() -> Option<String> {
         }
         let mut text: Option<String> = None;
         if let Ok(h) = GetClipboardData(13) {
-            // CF_UNICODETEXT = 13
             let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u16;
             if !ptr.is_null() {
                 let mut len = 0usize;
@@ -1118,65 +1754,98 @@ mod tests {
     #[test]
     fn test_normalize_mod_template_and_extract_value() {
         assert_eq!(
-            normalize_mod_template("+84 to maximum Life"),
+            normalize_mod_template("+210(200-224) to maximum Life"),
             "# to maximum life"
+        );
+        assert_eq!(
+            normalize_mod_template("Skills generate 3(3-5) Glory when you Warcry"),
+            "skills generate # glory when you warcry"
         );
         assert_eq!(
             normalize_mod_template("Adds 12 to 24 Fire Damage (fractured)"),
             "adds # to # fire damage"
         );
         assert_eq!(
-            normalize_mod_template("+32% to Cold Resistance (implicit)"),
-            "#% to cold resistance"
+            extract_mod_value("+210(200-224) to maximum Life"),
+            Some(210.0)
         );
-        assert_eq!(extract_mod_value("+84 to maximum Life"), Some(84.0));
         assert_eq!(extract_mod_value("Adds 12 to 24 Fire Damage"), Some(18.0));
     }
 
     #[test]
-    fn test_parse_poe2_rare_weapon_clipboard() {
+    fn test_parse_advanced_glorious_plate_with_tiers_and_pseudos() {
         let sample = "\
-Item Class: Quarterstaves
+Item Class: Body Armours
 Rarity: Rare
-Storm Pillar
-Gothic Quarterstaff
+Beast Salvation
+Glorious Plate
 --------
-Physical Damage: 110-210 (augmented)
-Elemental Damage: 20-40 (augmented)
-Critical Hit Chance: 11.50%
-Attacks per Second: 1.50 (augmented)
+Quality: +20% (augmented)
+Armour: 1362 (augmented)
 --------
-Requirements:
-Level: 65
+Requires: Level 65, 105 Str
 --------
-Item Level: 81
+Sockets: S S S
 --------
-+15% to Cold Resistance (implicit)
+Item Level: 82
 --------
-140% increased Physical Damage
-Adds 20 to 40 Fire Damage
-+84 to maximum Life
-+36% to Lightning Resistance
+{ Rune Modifier }
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Implicit Modifier }
+Skills generate 3(3-5) Glory when you Warcry (implicit)
+--------
+{ Prefix Modifier \"Rapturous\" (Tier: 2) — Life }
++210(200-224) to maximum Life
+{ Prefix Modifier \"Stout\" (Tier: 2) — Life, Defences }
++36(30-40) to maximum Life
+{ Suffix Modifier \"of the Magma\" (Tier: 1) — Elemental, Fire, Resistance }
++43(41-45)% to Fire Resistance
+{ Suffix Modifier \"of the Walrus\" (Tier: 3) — Elemental, Cold, Resistance }
++35(31-35)% to Cold Resistance
 --------
 Corrupted";
 
-        let item = parse_poe2_clipboard(sample).expect("parsed rare");
+        let item = parse_poe2_clipboard(sample).expect("parsed glorious plate");
         assert_eq!(item.rarity, ItemRarity::Rare);
-        assert_eq!(item.name, "Storm Pillar");
-        assert_eq!(item.base_type, "Gothic Quarterstaff");
-        assert_eq!(item.ilvl, Some(81));
+        assert_eq!(item.name, "Beast Salvation");
+        assert_eq!(item.base_type, "Glorious Plate");
+        assert_eq!(item.ilvl, Some(82));
+        assert_eq!(item.req_level, Some(65));
+        assert_eq!(item.quality, Some(20));
+        assert_eq!(item.rune_sockets, Some(3));
+        assert_eq!(item.armour, Some(1362));
         assert!(item.corrupted);
-        assert_eq!(item.phys_dps, Some(240.0));
-        assert_eq!(item.ele_dps, Some(45.0));
-        assert_eq!(item.total_dps, Some(285.0));
-        assert_eq!(item.mods.len(), 5);
-        assert_eq!(item.mods[0].kind, ModKind::Implicit);
-        assert_eq!(item.mods[3].template, "# to maximum life");
-        assert_eq!(item.mods[3].min_filter, Some(71.0));
+
+        // No "{ Prefix Modifier ... }" or "Requires:" leaked into mods
+        assert!(item.mods.iter().all(|m| !m.raw_text.starts_with('{')));
+        assert!(item.mods.iter().all(|m| !m.raw_text.starts_with("Requires:")));
+
+        // Pseudo totals computed accurately: 210 + 36 = 246 Life, 43 + 35 = 78% Ele Res
+        let p_life = item
+            .mods
+            .iter()
+            .find(|m| m.stat_id.as_deref() == Some("pseudo.pseudo_total_life"))
+            .expect("pseudo life");
+        assert_eq!(p_life.value, Some(246.0));
+        assert!(p_life.enabled);
+
+        let p_res = item
+            .mods
+            .iter()
+            .find(|m| m.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"))
+            .expect("pseudo ele res");
+        assert_eq!(p_res.value, Some(78.0));
+        assert!(p_res.enabled);
+
+        // Tiers extracted cleanly
+        assert!(item.mods.iter().any(|m| m.tier_label.as_deref() == Some("P2")));
+        assert!(item.mods.iter().any(|m| m.tier_label.as_deref() == Some("S1")));
+        assert!(item.mods.iter().any(|m| m.tier_label.as_deref() == Some("S3")));
     }
 
     #[test]
-    fn test_parse_poe2_unique_and_build_payload() {
+    fn test_payload_with_dropdowns_and_estimate_market_value() {
         let sample = "\
 Item Class: Gloves
 Rarity: Unique
@@ -1187,24 +1856,55 @@ Energy Shield: 24
 --------
 Item Level: 72
 --------
-+40 to maximum Mana
-+18% to Cold Resistance
---------
-Some flavor text here";
-
++40 to maximum Mana";
         let mut item = parse_poe2_clipboard(sample).expect("parsed unique");
-        assert_eq!(item.rarity, ItemRarity::Unique);
-        assert_eq!(item.name, "Nightscale");
-        assert_eq!(item.base_type, "Wrapped Mitts");
-        assert_eq!(item.mods.len(), 2);
-
-        item.mods[0].stat_id = Some("explicit.stat_1050105434".to_string());
-        item.mods[0].enabled = true;
-        let payload = build_item_search_payload(&item, SearchMode::Available);
+        item.filter_corrupted = CorruptedFilter::Yes;
+        let opts = SearchOptions {
+            currency: CurrencyFilter::Divine,
+            mode: SearchMode::Securable,
+            indexed: IndexedFilter::Day1,
+        };
+        let payload = build_item_search_payload(&item, opts);
         let s = serde_json::to_string(&payload).unwrap();
-        assert!(s.contains(r#""name":"Nightscale""#));
-        assert!(s.contains(r#""type":"Wrapped Mitts""#));
-        assert!(s.contains(r#""option":"available""#));
-        assert!(s.contains("explicit.stat_1050105434"));
+        assert!(s.contains(r#""option":"securable""#));
+        assert!(s.contains(r#""option":"divine""#));
+        assert!(s.contains(r#""option":"1day""#));
+        assert!(s.contains(r#""corrupted":{"option":"true"}"#));
+
+        let rates = CurrencyRates {
+            exalted_per_divine: 200.0,
+            chaos_per_divine: 30.0,
+        };
+        let listings = vec![
+            MarketListing {
+                price_amount: 1.0,
+                price_currency: "div".into(),
+                indexed_ago: "1h".into(),
+                is_ange: true,
+                ilvl: Some(82),
+                quality: Some(20),
+                account: "A".into(),
+            },
+            MarketListing {
+                price_amount: 1.5,
+                price_currency: "div".into(),
+                indexed_ago: "2h".into(),
+                is_ange: true,
+                ilvl: Some(82),
+                quality: Some(20),
+                account: "B".into(),
+            },
+            MarketListing {
+                price_amount: 2.0,
+                price_currency: "div".into(),
+                indexed_ago: "3h".into(),
+                is_ange: true,
+                ilvl: Some(82),
+                quality: Some(20),
+                account: "C".into(),
+            },
+        ];
+        let est = estimate_market_value(&listings, &rates).expect("estimate");
+        assert_eq!(est.headline, "≈ 1.50 div");
     }
 }

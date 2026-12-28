@@ -342,11 +342,12 @@ fn main() {
             if let Ok(sdb) = stats_db.read() {
                 sdb.bind_item_mods(&mut item);
             }
-            let (local_price, league) = {
+            let (local_price, league, rates) = {
                 let g = db_ref.read().unwrap();
                 (
                     item_price_check::lookup_local_price(&item, &g),
                     g.cache.league.clone(),
+                    g.cache.rates.clone(),
                 )
             };
             let title = item.display_title();
@@ -357,7 +358,7 @@ fn main() {
                     | item_price_check::ItemRarity::Gem
             ) || local_price.is_none();
 
-            price_check_ui::show_price_check_popup(item, local_price, league, auto_search);
+            price_check_ui::show_price_check_popup(item, local_price, league, rates, auto_search);
             set_status_and_log(
                 &gui_ref,
                 StatusKind::Ready,
