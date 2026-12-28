@@ -682,12 +682,28 @@ where
                 total_fresh,
                 acc.len()
             ));
-            let (batch, wait) = fetch_batch(&client, query_id, chunk)?;
+            let mut attempt = 0u8;
+            let (batch, wait) = loop {
+                match fetch_batch(&client, query_id, chunk) {
+                    Ok(ok) => break ok,
+                    Err(e) if e.contains("429") && attempt < 2 => {
+                        attempt += 1;
+                        let pause = 12 * attempt as u64;
+                        prog(format!(
+                            "Rate limit Trade 2 — esperando {pause}s ({label})…"
+                        ));
+                        thread::sleep(Duration::from_secs(pause));
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
             acc.extend(batch);
             if wait > 0 {
-                thread::sleep(Duration::from_secs(wait.min(6)));
+                let pause = wait.min(12);
+                prog(format!("Esperando {pause}s (límite Trade 2)…"));
+                thread::sleep(Duration::from_secs(pause));
             } else {
-                thread::sleep(Duration::from_millis(380));
+                thread::sleep(Duration::from_millis(600));
             }
         }
         Ok(())
@@ -741,11 +757,29 @@ where
                     "Explorando {cat_label} ({} / {total_all})…",
                     seen_ids.len()
                 ));
-                let Ok((resp_desc, wait_d)) =
-                    post_search_filtered(&client, league, acct, "desc", None, Some(cat_id))
-                else {
-                    // Skip unsupported/rejected category gracefully without aborting total valuation
-                    continue;
+                let mut search_attempt = 0u8;
+                let (resp_desc, wait_d) = loop {
+                    match post_search_filtered(&client, league, acct, "desc", None, Some(cat_id)) {
+                        Ok(ok) => break ok,
+                        Err(e) if e.contains("429") && search_attempt < 2 => {
+                            search_attempt += 1;
+                            let pause = 14 * search_attempt as u64;
+                            on_progress(format!(
+                                "Rate limit Trade 2 — esperando {pause}s ({cat_label})…"
+                            ));
+                            thread::sleep(Duration::from_secs(pause));
+                        }
+                        Err(_) => {
+                            break (
+                                SearchResponse {
+                                    id: String::new(),
+                                    result: Vec::new(),
+                                    total: 0,
+                                },
+                                0,
+                            )
+                        }
+                    }
                 };
                 if !resp_desc.result.is_empty() {
                     let cat_total = resp_desc.total;
@@ -758,11 +792,8 @@ where
                         &mut on_progress,
                     )?;
                     if cat_total > 50 {
-                        if wait_d > 0 {
-                            thread::sleep(Duration::from_secs(wait_d.min(8)));
-                        } else {
-                            thread::sleep(Duration::from_millis(850));
-                        }
+                        let pause = if wait_d > 0 { wait_d.min(12) } else { 2 };
+                        thread::sleep(Duration::from_secs(pause));
                         if let Ok((resp_asc, _)) =
                             post_search_filtered(&client, league, acct, "asc", None, Some(cat_id))
                         {
@@ -778,9 +809,9 @@ where
                     }
                 }
                 if wait_d > 0 {
-                    thread::sleep(Duration::from_secs(wait_d.min(8)));
+                    thread::sleep(Duration::from_secs(wait_d.min(12)));
                 } else {
-                    thread::sleep(Duration::from_millis(700));
+                    thread::sleep(Duration::from_millis(1600));
                 }
             }
             truncated = total_all > seen_ids.len();

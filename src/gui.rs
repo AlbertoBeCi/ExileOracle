@@ -1425,11 +1425,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 if let Some(ref val) = st.last_stash {
                     let all_lbl = format!("Todas ({:.1}d)", val.total_div);
                     let mut defs: Vec<(String, String)> = vec![(String::new(), all_lbl)];
-                    for (tname, tdiv, _, _, _) in tab_totals.iter().take(6) {
+                    for (tname, tdiv, _, _, _) in tab_totals.iter().take(8) {
                         defs.push((tname.clone(), format!("{tname} ({tdiv:.1}d)")));
                     }
                     for (ci, (key, lbl)) in defs.into_iter().enumerate() {
-                        let cw_chip = (lbl.chars().count() as i32 * 7 + 20).clamp(64, 152);
+                        let cw_chip = (lbl.chars().count() as i32 * 6 + 20).clamp(58, 138);
                         if cx + cw_chip > tc.2 - 14 {
                             break;
                         }

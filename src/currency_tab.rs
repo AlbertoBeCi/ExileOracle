@@ -111,26 +111,43 @@ pub fn is_currency_tab_open(bgra: &[u8], width: u32, height: u32, ocr_lines: &[O
         return false;
     }
     // Check the iconic black empty crafting slot in the center of the Currency Tab (x=0.28..0.34, y=0.34..0.44)
+    let dark_ratio = |xa: i32, xb: i32, ya: i32, yb: i32| -> f32 {
+        let mut dark = 0u32;
+        let mut total = 0u32;
+        let mut y = ya;
+        while y <= yb {
+            let mut x = xa;
+            while x <= xb {
+                let (r, g, b) = px_rgb(bgra, width, height, x, y);
+                if r < 28 && g < 28 && b < 28 {
+                    dark += 1;
+                }
+                total += 1;
+                x += 3;
+            }
+            y += 3;
+        }
+        if total == 0 {
+            0.0
+        } else {
+            dark as f32 / total as f32
+        }
+    };
     let x0 = (0.280 * hf).round() as i32;
     let x1 = (0.335 * hf).round() as i32;
-    let y0 = (0.340 * hf).round() as i32;
-    let y1 = (0.440 * hf).round() as i32;
-    let mut dark = 0u32;
-    let mut total = 0u32;
-    let mut y = y0;
-    while y <= y1 {
-        let mut x = x0;
-        while x <= x1 {
-            let (r, g, b) = px_rgb(bgra, width, height, x, y);
-            if r < 28 && g < 28 && b < 28 {
-                dark += 1;
-            }
-            total += 1;
-            x += 3;
-        }
-        y += 3;
+    let mid_dark = dark_ratio(x0, x1, (0.340 * hf).round() as i32, (0.440 * hf).round() as i32);
+    if mid_dark < 0.72 {
+        return false;
     }
-    total > 0 && (dark as f32 / total as f32) >= 0.72
+    // Distinguish Currency Tab from Essence Tab: Essence has a tall uninterrupted pure-black
+    // upper well across y=0.19..0.32, whereas Currency has gold/bronze Mirror/Hinekora frames there.
+    let upper_dark = dark_ratio(
+        (0.285 * hf).round() as i32,
+        (0.330 * hf).round() as i32,
+        (0.255 * hf).round() as i32,
+        (0.315 * hf).round() as i32,
+    );
+    upper_dark < 0.88
 }
 
 /// Counts bright white stack-count pixels inside the slot's top-left number zone.
@@ -690,6 +707,61 @@ mod tests {
         assert_eq!(parse_stack_count("S4S"), Some(545));
         assert_eq!(parse_stack_count("I"), Some(1));
         assert_eq!(parse_stack_count("abc"), None);
+    }
+
+    #[test]
+    fn test_essence_tab_rejected_by_currency_detector() {
+        let p = Path::new(r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1798420334450_156a29b3.jpg");
+        if !p.exists() {
+            return;
+        }
+        ocr::init_winrt();
+        let abs = std::fs::canonicalize(p).unwrap();
+        let clean = abs.to_string_lossy().strip_prefix(r"\\?\").unwrap_or(&abs.to_string_lossy()).to_string();
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(clean)).unwrap().get().unwrap();
+        let stream = file.OpenAsync(FileAccessMode::Read).unwrap().get().unwrap();
+        let decoder = BitmapDecoder::CreateAsync(&stream).unwrap().get().unwrap();
+        let iw = decoder.PixelWidth().unwrap();
+        let ih = decoder.PixelHeight().unwrap();
+        let raw = decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                &BitmapTransform::new().unwrap(),
+                windows::Graphics::Imaging::ExifOrientationMode::IgnoreExifOrientation,
+                windows::Graphics::Imaging::ColorManagementMode::DoNotColorManage,
+            )
+            .unwrap()
+            .get()
+            .unwrap()
+            .DetachPixelData()
+            .unwrap();
+        let src = raw.as_slice();
+        // Embed cropped 850x855 Essence tab into a 1920x1080 frame with synthetic "STASH" header
+        let (cw, ch) = (1920u32, 1080u32);
+        let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+        for y in 0..ih {
+            let dy = y + 90;
+            if dy >= ch {
+                break;
+            }
+            for x in 0..iw.min(cw) {
+                let si = ((y * iw + x) * 4) as usize;
+                let di = ((dy * cw + x) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+        let fake_lines = vec![OcrLine {
+            text: "STASH".to_string(),
+            x: 200,
+            y: 40,
+            width: 80,
+            height: 24,
+        }];
+        assert!(
+            !is_currency_tab_open(&canvas, cw, ch, &fake_lines),
+            "Essence tab must NOT be misdetected as Currency tab"
+        );
     }
 
     #[test]
