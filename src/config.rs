@@ -24,6 +24,9 @@ pub struct Config {
     pub stash_tab_name: String,
     pub excluded_stash_tabs: String,
     pub theme: String,
+    pub font_family: String,
+    pub font_bold: bool,
+    pub font_size_delta: i32,
 }
 
 impl Default for Config {
@@ -48,6 +51,9 @@ impl Default for Config {
             stash_tab_name: "runepoe".to_string(),
             excluded_stash_tabs: "uniques, únicos, unique".to_string(),
             theme: "obsidian".to_string(),
+            font_family: "Segoe UI".to_string(),
+            font_bold: false,
+            font_size_delta: 0,
         }
     }
 }

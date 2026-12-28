@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
     WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
-    WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -115,6 +115,7 @@ static CAPTURING_SLOT: Mutex<Option<usize>> = Mutex::new(None);
 static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 // 0 = account_name, 1 = excluded_stash_tabs, 2 = stash search box
 static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
+static DRAGGING_FONT_SLIDER: AtomicBool = AtomicBool::new(false);
 
 pub fn reset_main_scroll() {
     *MAIN_SCROLL.lock().unwrap() = 0;
@@ -157,8 +158,16 @@ const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
 const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 262, 968, 294); // ID 20
 const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 368, 720, 400); // ID 40
 const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 412, 720, 444); // ID 41
-const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 544, 510, 608); // ID 80
-const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (526, 544, 830, 608); // ID 81
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 524, 510, 574); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (526, 524, 830, 574); // ID 81
+const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 4] = [
+    (236, 610, 326, 640),
+    (332, 610, 434, 640),
+    (440, 610, 530, 640),
+    (536, 610, 622, 640),
+]; // IDs 82..=85
+const BTN_FONT_BOLD: (i32, i32, i32, i32) = (634, 610, 748, 640); // ID 86
+const FONT_SLIDER_RECT: (i32, i32, i32, i32) = (760, 606, 988, 642); // ID 87
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -480,6 +489,17 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             if in_rect(x, y, BTN_THEME_SAKURA) {
                 return Some(81);
             }
+            for (fi, &fr) in FONT_FAMILY_RECTS.iter().enumerate() {
+                if in_rect(x, y, fr) {
+                    return Some(82 + fi);
+                }
+            }
+            if in_rect(x, y, BTN_FONT_BOLD) {
+                return Some(86);
+            }
+            if in_rect(x, y, FONT_SLIDER_RECT) {
+                return Some(87);
+            }
         }
         _ => {}
     }
@@ -688,9 +708,35 @@ unsafe extern "system" fn gui_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_LBUTTONUP => {
+            DRAGGING_FONT_SLIDER.store(false, Ordering::Relaxed);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if DRAGGING_FONT_SLIDER.load(Ordering::Relaxed) {
+                let track_l = FONT_SLIDER_RECT.0 + 8;
+                let track_r = FONT_SLIDER_RECT.2 - 8;
+                let ratio = ((x - track_l) as f32 / (track_r - track_l).max(1) as f32).clamp(0.0, 1.0);
+                let delta = (ratio * 6.0).round() as i32 - 2; // -2..=+4
+                if delta != crate::theme::active_font_delta() {
+                    let fam = crate::theme::active_font_family();
+                    let bold = crate::theme::active_font_bold();
+                    crate::theme::set_font_settings(fam, bold, delta);
+                    if let Ok(guard) = GUI_SHARED.lock() {
+                        if let Some(shared) = guard.as_ref() {
+                            if let Ok(mut cfg) = shared.config.lock() {
+                                cfg.font_size_delta = delta;
+                                let _ = cfg.save();
+                            }
+                        }
+                    }
+                    crate::price_check_ui::notify_theme_changed();
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return LRESULT(0);
+            }
             let new_hover = hit_test(x, y);
             let changed = {
                 let mut h = HOVER_ID.lock().unwrap();
@@ -794,6 +840,58 @@ unsafe extern "system" fn gui_wnd_proc(
                                     format!("Tema aplicado: {}", chosen.display_name()),
                                     Some(format!("Tema cambiado a {}", chosen.display_name())),
                                 );
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            82..=85 => {
+                                cancel_capture_if_active();
+                                let fam = crate::theme::FONT_FAMILIES[id - 82];
+                                let bold = crate::theme::active_font_bold();
+                                let delta = crate::theme::active_font_delta();
+                                crate::theme::set_font_settings(fam, bold, delta);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.font_family = fam.to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    format!("Fuente cambiada a {fam}"),
+                                    None,
+                                );
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            86 => {
+                                cancel_capture_if_active();
+                                let fam = crate::theme::active_font_family();
+                                let bold = !crate::theme::active_font_bold();
+                                let delta = crate::theme::active_font_delta();
+                                crate::theme::set_font_settings(fam, bold, delta);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.font_bold = bold;
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            87 => {
+                                cancel_capture_if_active();
+                                DRAGGING_FONT_SLIDER.store(true, Ordering::Relaxed);
+                                let track_l = FONT_SLIDER_RECT.0 + 8;
+                                let track_r = FONT_SLIDER_RECT.2 - 8;
+                                let ratio = ((x - track_l) as f32 / (track_r - track_l).max(1) as f32).clamp(0.0, 1.0);
+                                let delta = (ratio * 6.0).round() as i32 - 2;
+                                let fam = crate::theme::active_font_family();
+                                let bold = crate::theme::active_font_bold();
+                                crate::theme::set_font_settings(fam, bold, delta);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.font_size_delta = delta;
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                             60..=72 => {
@@ -1054,13 +1152,15 @@ unsafe fn draw_scrollbar(
     draw_round_box(hdc, x, thumb_y, x + 6, thumb_y + thumb_h, 4, accent, accent);
 }
 
-unsafe fn make_font(height: i32, weight: i32, face: PCWSTR) -> HFONT {
+unsafe fn make_font(height: i32, weight: i32, _face: PCWSTR) -> HFONT {
+    let mut face_w: Vec<u16> = crate::theme::active_font_family().encode_utf16().collect();
+    face_w.push(0);
     CreateFontW(
-        height,
+        crate::theme::scale_font_height(height),
         0,
         0,
         0,
-        weight,
+        crate::theme::apply_font_weight(weight),
         0,
         0,
         0,
@@ -1069,7 +1169,7 @@ unsafe fn make_font(height: i32, weight: i32, face: PCWSTR) -> HFONT {
         CLIP_DEFAULT_PRECIS.0 as u32,
         CLEARTYPE_QUALITY.0 as u32,
         (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-        face,
+        PCWSTR(face_w.as_ptr()),
     )
 }
 
@@ -1971,11 +2071,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
                 draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 454, 980, 476);
 
-                // Theme selector card
-                draw_round_box(hdc, SIDEBAR_W + 24, 498, 1008, 626, 9, C_CARD, C_BORDER_SUBTLE);
+                // Theme & Typography card
+                draw_round_box(hdc, SIDEBAR_W + 24, 492, 1008, 656, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, "Tema visual", SIDEBAR_W + 44, 510, 980, 532);
+                draw_text_line(hdc, "Tema visual y tipografía", SIDEBAR_W + 44, 500, 980, 520);
 
                 let active_theme = crate::theme::active_theme_id();
                 for (btn_id, tid, rect, title, subtitle, sw1, sw2, sw3) in [
@@ -2012,19 +2112,82 @@ unsafe fn paint_gui(hwnd: HWND) {
                         if is_sel { C_GOLD_FILL } else if is_hov { C_ROW_HOV } else { C_INPUT },
                         if is_sel { C_GOLD } else if is_hov { C_CYAN } else { C_BORDER },
                     );
-                    // 3 color swatches
                     for (si, sw) in [sw1, sw2, sw3].iter().enumerate() {
-                        let sx = rect.0 + 14 + si as i32 * 18;
-                        let sy = rect.1 + 22;
+                        let sx = rect.0 + 12 + si as i32 * 18;
+                        let sy = rect.1 + 18;
                         draw_round_box(hdc, sx, sy, sx + 14, sy + 14, 7, *sw, C_BORDER);
                     }
                     SelectObject(hdc, font_bold);
                     SetTextColor(hdc, rgb(if is_sel { C_GOLD_BRIGHT } else { C_TEXT }));
-                    draw_text_line(hdc, title, rect.0 + 76, rect.1 + 10, rect.2 - 12, rect.1 + 32);
+                    draw_text_line(hdc, title, rect.0 + 72, rect.1 + 6, rect.2 - 10, rect.1 + 26);
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, subtitle, rect.0 + 76, rect.1 + 32, rect.2 - 12, rect.3 - 8);
+                    draw_text_line(hdc, subtitle, rect.0 + 72, rect.1 + 26, rect.2 - 10, rect.3 - 4);
                 }
+
+                // Typography row labels
+                let cur_fam = crate::theme::active_font_family();
+                let cur_bold = crate::theme::active_font_bold();
+                let cur_delta = crate::theme::active_font_delta();
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Fuente", 236, 586, 400, 606);
+                draw_text_line(hdc, "Estilo", 634, 586, 740, 606);
+                let pct = 100 + cur_delta * 7;
+                draw_text_line(hdc, &format!("Tamaño ({pct}%)"), 760, 586, 988, 606);
+
+                // Font family buttons
+                for (fi, &fam) in crate::theme::FONT_FAMILIES.iter().enumerate() {
+                    let r = FONT_FAMILY_RECTS[fi];
+                    let is_sel = cur_fam.eq_ignore_ascii_case(fam);
+                    let is_hov = hover == Some(82 + fi);
+                    draw_round_box(
+                        hdc,
+                        r.0,
+                        r.1,
+                        r.2,
+                        r.3,
+                        6,
+                        if is_sel { C_CYAN_FILL } else if is_hov { C_ROW_HOV } else { C_INPUT },
+                        if is_sel { C_CYAN } else if is_hov { C_GOLD } else { C_BORDER },
+                    );
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(if is_sel { C_CYAN_BRIGHT } else { C_TEXT_SOFT }));
+                    draw_text_centered(hdc, fam, r.0 + 2, r.1, r.2 - 2, r.3);
+                }
+
+                // Bold toggle pill
+                let is_hov_b = hover == Some(86);
+                draw_round_box(
+                    hdc,
+                    BTN_FONT_BOLD.0,
+                    BTN_FONT_BOLD.1,
+                    BTN_FONT_BOLD.2,
+                    BTN_FONT_BOLD.3,
+                    6,
+                    if cur_bold { C_GOLD_FILL } else if is_hov_b { C_ROW_HOV } else { C_INPUT },
+                    if cur_bold { C_GOLD } else if is_hov_b { C_CYAN } else { C_BORDER },
+                );
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(if cur_bold { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+                draw_text_centered(
+                    hdc,
+                    if cur_bold { "Negrita: ON" } else { "Negrita: OFF" },
+                    BTN_FONT_BOLD.0 + 4,
+                    BTN_FONT_BOLD.1,
+                    BTN_FONT_BOLD.2 - 4,
+                    BTN_FONT_BOLD.3,
+                );
+
+                // Font size slider (-2..=+4)
+                let track_l = FONT_SLIDER_RECT.0 + 8;
+                let track_r = FONT_SLIDER_RECT.2 - 8;
+                let track_y = (FONT_SLIDER_RECT.1 + FONT_SLIDER_RECT.3) / 2;
+                let ratio = ((cur_delta + 2) as f32 / 6.0).clamp(0.0, 1.0);
+                let thumb_x = track_l + ((track_r - track_l) as f32 * ratio).round() as i32;
+                draw_round_box(hdc, track_l, track_y - 3, track_r, track_y + 3, 3, C_INPUT, C_BORDER_SUBTLE);
+                draw_round_box(hdc, track_l, track_y - 3, thumb_x.max(track_l + 4), track_y + 3, 3, C_GOLD, C_GOLD);
+                draw_round_box(hdc, thumb_x - 7, track_y - 7, thumb_x + 7, track_y + 7, 7, C_GOLD_BRIGHT, C_GOLD);
             }
         }
     }

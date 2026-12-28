@@ -6,11 +6,12 @@
 //! - Fully themed (Obsidiana Clásica & Sakura Kawaii Dark).
 
 use crate::item_price_check::{
-    query_trade2_for_item, CurrencyFilter, IndexedFilter, ItemRarity, LocalPriceMatch, ModKind,
-    ParsedItem, SearchMode, SearchOptions, SearchPreset, TradeSearchResult,
+    copy_text_to_clipboard, query_trade2_for_item, CurrencyFilter, IndexedFilter, ItemRarity,
+    LocalPriceMatch, ModKind, ParsedItem, SearchMode, SearchOptions, SearchPreset,
+    TradeSearchResult,
 };
 use crate::prices::{format_div_ex_cha, CurrencyRates};
-use crate::theme::palette;
+use crate::theme::{active_font_family, apply_font_weight, palette, scale_font_height};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
@@ -21,25 +22,26 @@ use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
     RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC,
+    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HTCAPTION, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
+    WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SHOW_PC: u32 = WM_APP + 30;
 const WM_APP_REFRESH_PC: u32 = WM_APP + 31;
 
-const POPUP_W: i32 = 524;
-const POPUP_MAX_H: i32 = 740;
-const MAX_VISIBLE_MODS: usize = 7;
-const MOD_ROW_H: i32 = 25;
+const POPUP_W: i32 = 532;
+const POPUP_MAX_H: i32 = 820;
+const MAX_VISIBLE_MODS: usize = 6;
+const MOD_ROW_H: i32 = 24;
 
 #[derive(Debug, Clone)]
 enum SearchStatus {
@@ -70,6 +72,7 @@ struct PopupState {
     mod_scroll: usize,
     list_scroll: usize,
     mods_split_y: i32,
+    copied_flash: bool,
 }
 
 impl Default for PopupState {
@@ -89,6 +92,7 @@ impl Default for PopupState {
             mod_scroll: 0,
             list_scroll: 0,
             mods_split_y: 360,
+            copied_flash: false,
         }
     }
 }
@@ -98,6 +102,7 @@ enum HitAction {
     Close,
     OpenBrowser,
     RefreshSearch,
+    CopyPrice,
     ToggleBase,
     ToggleIlvl,
     ToggleSockets,
@@ -135,12 +140,14 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 unsafe fn mk_font(h: i32, weight: i32) -> HFONT {
+    let mut face: Vec<u16> = active_font_family().encode_utf16().collect();
+    face.push(0);
     CreateFontW(
-        h,
+        scale_font_height(h),
         0,
         0,
         0,
-        weight,
+        apply_font_weight(weight),
         0,
         0,
         0,
@@ -149,7 +156,7 @@ unsafe fn mk_font(h: i32, weight: i32) -> HFONT {
         CLIP_DEFAULT_PRECIS.0 as u32,
         CLEARTYPE_QUALITY.0 as u32,
         (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-        w!("Segoe UI"),
+        PCWSTR(face.as_ptr()),
     )
 }
 
@@ -263,6 +270,7 @@ pub fn show_price_check_popup(
         mod_scroll: 0,
         list_scroll: 0,
         mods_split_y: 360,
+        copied_flash: false,
     };
     *PC_STATE.lock().unwrap() = Some(state);
 
@@ -289,6 +297,7 @@ fn spawn_trade2_search() {
         };
         st.search = SearchStatus::Loading;
         st.list_scroll = 0;
+        st.copied_flash = false;
         (it.clone(), st.league.clone(), st.opts, st.rates.clone())
     };
     notify_theme_changed();
@@ -747,28 +756,52 @@ unsafe fn paint_popup(hwnd: HWND) {
     }
     y += 30;
 
-    // Estimated Value box (left) + Buscar button (right)
-    let est_r = (14, y, cw - 134, y + 42);
-    let btn_search = (cw - 126, y, cw - 14, y + 42);
-    draw_round(hdc, est_r, 7, p.card, p.border);
+    // Recommended Sale Price Hero Card (left) + Buscar / Copiar precio buttons (right)
+    let est_h = 74;
+    let est_r = (14, y, cw - 134, y + est_h);
+    let btn_search = (cw - 126, y, cw - 14, y + 34);
+    let btn_copy = (cw - 126, y + 40, cw - 14, y + est_h);
+    draw_round(hdc, est_r, 8, p.gold_fill, p.gold);
     match &state.search {
         SearchStatus::Done(res) => {
             if let Some(ref est) = res.estimate {
-                SelectObject(hdc, f_title);
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.text_soft));
+                draw_text(
+                    hdc,
+                    "PRECIO RECOMENDADO DE VENTA",
+                    (est_r.0 + 10, est_r.1 + 3, est_r.2 - 10, est_r.1 + 17),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+                let f_big = mk_font(-20, FW_BOLD.0 as i32);
+                SelectObject(hdc, f_big);
                 SetTextColor(hdc, rgb(p.gold_bright));
                 draw_text(
                     hdc,
-                    &format!("Valor estimado: {}", est.headline),
-                    (est_r.0 + 10, est_r.1 + 3, est_r.2 - 10, est_r.1 + 22),
+                    &est.recommended_text,
+                    (est_r.0 + 10, est_r.1 + 16, est_r.0 + 130, est_r.1 + 42),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
+                let _ = DeleteObject(f_big);
+
                 SelectObject(hdc, f_small);
-                SetTextColor(hdc, rgb(p.text_muted));
+                SetTextColor(hdc, rgb(p.cyan_bright));
                 draw_text(
                     hdc,
-                    &format!("{}  ·  Fiabilidad: {}", est.range_text, est.confidence),
-                    (est_r.0 + 10, est_r.1 + 22, est_r.2 - 10, est_r.3 - 2),
-                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    &format!(
+                        "{} comp. · Clúster {} · {}",
+                        est.comparables, est.cluster_text, est.confidence
+                    ),
+                    (est_r.0 + 126, est_r.1 + 20, est_r.2 - 8, est_r.1 + 40),
+                    DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+
+                SetTextColor(hdc, rgb(p.text_soft));
+                draw_text(
+                    hdc,
+                    &est.quick_sell_text,
+                    (est_r.0 + 10, est_r.1 + 48, est_r.2 - 10, est_r.3 - 4),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
             } else {
                 SelectObject(hdc, f_small);
@@ -806,7 +839,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             SetTextColor(hdc, rgb(p.text_muted));
             draw_text(
                 hdc,
-                "Pulsa Buscar para calcular el valor estimado",
+                "Pulsa Buscar para calcular el precio recomendado",
                 (est_r.0 + 10, est_r.1, est_r.2 - 10, est_r.3),
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
@@ -817,7 +850,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         hdc,
         btn_search,
         7,
-        if hover == Some(HitAction::RefreshSearch) { p.gold } else { p.gold_fill },
+        if hover == Some(HitAction::RefreshSearch) { p.gold } else { p.card },
         p.gold,
     );
     SelectObject(hdc, f_sub);
@@ -827,7 +860,42 @@ unsafe fn paint_popup(hwnd: HWND) {
     );
     draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
     hits.push((btn_search, HitAction::RefreshSearch));
-    y += 48;
+
+    let has_est = matches!(&state.search, SearchStatus::Done(r) if r.estimate.is_some());
+    draw_round(
+        hdc,
+        btn_copy,
+        7,
+        if has_est && hover == Some(HitAction::CopyPrice) {
+            p.cyan
+        } else if has_est {
+            p.cyan_fill
+        } else {
+            p.card
+        },
+        if has_est { p.cyan } else { p.border_subtle },
+    );
+    SelectObject(hdc, f_small);
+    SetTextColor(
+        hdc,
+        rgb(if !has_est {
+            p.text_faint
+        } else if hover == Some(HitAction::CopyPrice) {
+            p.bg
+        } else {
+            p.cyan_bright
+        }),
+    );
+    draw_text(
+        hdc,
+        if state.copied_flash { "¡Copiado!" } else { "Copiar precio" },
+        btn_copy,
+        DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+    );
+    if has_est {
+        hits.push((btn_copy, HitAction::CopyPrice));
+    }
+    y += est_h + 6;
 
     // 3 Dropdown filter triggers: [Moneda ▾] [Compra ▾] [Antigüedad ▾]
     let dd_y = y;
@@ -863,8 +931,9 @@ unsafe fn paint_popup(hwnd: HWND) {
         }
     }
 
-    // Results table card
-    let res_r = (14, y, cw - 14, ch - 12);
+    // Results table card (leaving 52px at bottom for "Por qué no vale más" critique box)
+    let why_h = 46;
+    let res_r = (14, y, cw - 14, ch - why_h - 16);
     draw_round(hdc, res_r, 8, p.card, p.border_subtle);
 
     // Table column headers
@@ -897,7 +966,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                     draw_round(hdc, (res_r.0 + 6, ly, res_r.2 - 6, ly + row_h - 2), 4, p.row_alt, p.row_alt);
                 }
                 SelectObject(hdc, f_sub);
-                SetTextColor(hdc, rgb(p.gold_bright));
+                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.gold_bright }));
                 let p_str = if lst.price_amount.fract().abs() < 0.05 {
                     format!("{:.0}× {}", lst.price_amount, lst.price_currency)
                 } else {
@@ -906,21 +975,46 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(hdc, &p_str, (res_r.0 + 12, ly, res_r.0 + 112, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
                 SelectObject(hdc, f_small);
-                SetTextColor(hdc, rgb(p.text_soft));
+                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.text_soft }));
                 let ilvl_s = lst.ilvl.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
                 draw_text(hdc, &ilvl_s, (res_r.0 + 116, ly, res_r.0 + 160, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
                 let q_s = lst.quality.map(|v| format!("{v}%")).unwrap_or_else(|| "-".into());
                 draw_text(hdc, &q_s, (res_r.0 + 164, ly, res_r.0 + 210, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
-                SetTextColor(hdc, rgb(if lst.is_ange { p.cyan_bright } else { p.text_muted }));
-                draw_text(hdc, &lst.account, (res_r.0 + 218, ly, res_r.2 - 92, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
+                let acct_disp = if lst.is_bait {
+                    "Precio cebo ignorado".to_string()
+                } else {
+                    lst.account.clone()
+                };
+                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else if lst.is_ange { p.cyan_bright } else { p.text_muted }));
+                draw_text(hdc, &acct_disp, (res_r.0 + 218, ly, res_r.2 - 92, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
-                SetTextColor(hdc, rgb(p.text_muted));
+                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.text_muted }));
                 draw_text(hdc, &format!("hace {}", lst.indexed_ago), (res_r.2 - 90, ly, res_r.2 - 10, ly + row_h - 2), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
             }
         }
     }
+
+    // "Por qué no vale más" critique card at the bottom
+    let why_r = (14, ch - why_h - 10, cw - 14, ch - 10);
+    draw_round(hdc, why_r, 7, p.row_alt, p.border);
+    let why_txt = match &state.search {
+        SearchStatus::Done(res) => res
+            .estimate
+            .as_ref()
+            .map(|e| e.why_not_more.clone())
+            .unwrap_or_else(|| "Sin análisis disponible hasta encontrar comparables.".into()),
+        _ => "Arrastra desde la barra superior para mover · Esc para cerrar".into(),
+    };
+    SelectObject(hdc, f_small);
+    SetTextColor(hdc, rgb(p.text_soft));
+    draw_text(
+        hdc,
+        &why_txt,
+        (why_r.0 + 10, why_r.1 + 5, why_r.2 - 10, why_r.3 - 4),
+        DT_LEFT.0 | DT_WORDBREAK.0,
+    );
 
     // Floating dropdown menu overlay (drawn LAST so it sits cleanly on top of the table!)
     if state.open_dd != OpenDropdown::None {
@@ -1099,6 +1193,12 @@ unsafe extern "system" fn pc_wnd_proc(
                 .map(|(_, a)| *a);
 
             let Some(action) = act else {
+                // Grabbing the top header bar drags the popup smoothly
+                if y <= 46 {
+                    let _ = ReleaseCapture();
+                    let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                    return LRESULT(0);
+                }
                 // Clicking outside open dropdown closes it
                 if let Ok(mut guard) = PC_STATE.lock() {
                     if let Some(ref mut st) = *guard {
@@ -1120,6 +1220,25 @@ unsafe extern "system" fn pc_wnd_proc(
                 }
                 HitAction::RefreshSearch => {
                     trigger_search = true;
+                }
+                HitAction::CopyPrice => {
+                    let note = PC_STATE.lock().ok().and_then(|mut g| {
+                        g.as_mut().and_then(|s| match &s.search {
+                            SearchStatus::Done(r) => {
+                                let t = r.estimate.as_ref().map(|e| e.copy_price_text.clone());
+                                if t.is_some() {
+                                    s.copied_flash = true;
+                                }
+                                t
+                            }
+                            _ => None,
+                        })
+                    });
+                    if let Some(txt) = note {
+                        let _ = copy_text_to_clipboard(&txt);
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    return LRESULT(0);
                 }
                 HitAction::OpenBrowser => {
                     let url = PC_STATE.lock().ok().and_then(|g| {

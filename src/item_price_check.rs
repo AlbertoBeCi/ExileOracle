@@ -404,16 +404,24 @@ pub struct MarketListing {
     pub price_currency: String,
     pub indexed_ago: String,
     pub is_ange: bool,
+    pub is_bait: bool,
     pub ilvl: Option<u32>,
     pub quality: Option<u32>,
     pub account: String,
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct PriceEstimate {
     pub headline: String,
-    pub range_text: String,
+    pub recommended_text: String,
+    pub quick_sell_text: String,
+    pub cluster_text: String,
+    pub comparables: usize,
+    pub bait_ignored: usize,
     pub confidence: &'static str,
+    pub copy_price_text: String,
+    pub why_not_more: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1436,23 +1444,150 @@ fn listing_to_div(lst: &MarketListing, rates: &CurrencyRates) -> Option<f64> {
     }
 }
 
-/// Computes median + P25–P75 market estimate (in `div` or `ex`) from live Trade 2 listings.
+/// Generates a concise, deterministic Spanish explanation of why a Rare/Unique item
+/// does not sell in the next higher price bracket, based on its actual PoE 2 stats.
+pub fn explain_why_not_more(item: &ParsedItem, top_label: &str) -> String {
+    let mut reasons: Vec<&'static str> = Vec::new();
+    let cls = item.item_class.to_ascii_lowercase();
+
+    let has_mod = |needle: &str| {
+        item.mods
+            .iter()
+            .any(|m| m.kind != ModKind::Pseudo && m.template.contains(needle))
+    };
+    let res_count = item
+        .mods
+        .iter()
+        .filter(|m| {
+            m.kind != ModKind::Pseudo
+                && (m.template.contains("fire resistance")
+                    || m.template.contains("cold resistance")
+                    || m.template.contains("lightning resistance")
+                    || m.template.contains("all elemental resistance"))
+        })
+        .count();
+    let has_chaos = has_mod("chaos resistance");
+    let has_life = has_mod("maximum life");
+    let has_es = has_mod("maximum energy shield");
+    let has_ms = has_mod("movement speed");
+    let ms_val = item
+        .mods
+        .iter()
+        .find(|m| m.template.contains("movement speed"))
+        .and_then(|m| m.value)
+        .unwrap_or(0.0);
+    let low_tiers = item
+        .mods
+        .iter()
+        .filter(|m| {
+            m.tier_label
+                .as_deref()
+                .and_then(|t| t[1..].parse::<u32>().ok())
+                .map_or(false, |n| n >= 4)
+        })
+        .count();
+
+    if item.corrupted {
+        reasons.push("es corrupto (sin margen para crafteo ni sockets extra)");
+    }
+    if let Some(ilvl) = item.ilvl {
+        if ilvl < 80 && item.rarity == ItemRarity::Rare {
+            reasons.push("iLvL < 80 (limita los tiers T1)");
+        }
+    }
+
+    if cls.contains("boot") {
+        if !has_ms || ms_val < 25.0 {
+            reasons.push("le falta ≥30% velocidad de movimiento");
+        }
+        if !has_chaos && res_count < 2 {
+            reasons.push("le falta una resistencia extra o Caos");
+        }
+    } else if cls.contains("amulet") {
+        if !has_mod("level of all") && !has_mod("spirit") {
+            reasons.push("le falta +Nivel de habilidades o Espíritu");
+        }
+    } else if cls.contains("ring") || cls.contains("belt") {
+        if !has_life && !has_es {
+            reasons.push("le falta Vida máxima o Escudo de energía");
+        }
+        if !has_chaos && res_count < 2 {
+            reasons.push("le falta Caos o doble resistencia alta");
+        }
+    } else if cls.contains("body armour")
+        || cls.contains("helmet")
+        || cls.contains("glove")
+        || cls.contains("shield")
+    {
+        if !has_life && !has_es {
+            reasons.push("le falta Vida o Escudo de energía alto");
+        }
+        if !has_chaos && res_count < 2 {
+            reasons.push("le falta una 3.ª resistencia o Caos");
+        }
+    } else if item.total_dps.is_some() {
+        if !has_mod("critical") && !has_mod("attack speed") && !has_mod("level of all") {
+            reasons.push("le falta velocidad de ataque, crítico o +Nivel");
+        }
+    }
+
+    if low_tiers >= 2 && reasons.len() < 3 {
+        reasons.push("tiene varios afijos de tier medio/bajo (T4+)");
+    }
+
+    if reasons.is_empty() {
+        format!(
+            "Por qué no vale {top_label}: pieza sólida en su rango; para subir de tramo necesitaría tiers T1 y Chaos Res o afijo premium."
+        )
+    } else {
+        let joined = reasons.into_iter().take(2).collect::<Vec<_>>().join(" y ");
+        format!("Por qué no vale {top_label}: {joined}.")
+    }
+}
+
+/// Computes recommended sale price (filtering lowball/bait outliers), quick-sell targets,
+/// cluster range (P25–P75), confidence, and "Por qué no vale más" explanation.
 pub fn estimate_market_value(
-    listings: &[MarketListing],
+    item: &ParsedItem,
+    listings: &mut [MarketListing],
     rates: &CurrencyRates,
 ) -> Option<PriceEstimate> {
-    let mut divs: Vec<f64> = listings
+    let raw_divs: Vec<(usize, f64)> = listings
         .iter()
-        .filter_map(|l| listing_to_div(l, rates))
+        .enumerate()
+        .filter_map(|(i, l)| listing_to_div(l, rates).map(|d| (i, d)))
         .collect();
-    if divs.is_empty() {
+    if raw_divs.is_empty() {
         return None;
     }
-    divs.sort_by(|a, b| a.total_cmp(b));
-    let n = divs.len();
-    let median = divs[n / 2];
-    let p25 = divs[n / 4];
-    let p75 = divs[(n * 3 / 4).min(n - 1)];
+
+    let mut sorted_raw: Vec<f64> = raw_divs.iter().map(|&(_, d)| d).collect();
+    sorted_raw.sort_by(|a, b| a.total_cmp(b));
+    let raw_med = sorted_raw[sorted_raw.len() / 2];
+
+    // Flag price-fixer / bait outliers (< 55% of raw median when we have >= 4 listings)
+    let mut clean_divs = Vec::new();
+    let mut bait_ignored = 0usize;
+    for (idx, d) in raw_divs {
+        if sorted_raw.len() >= 4 && d < raw_med * 0.55 {
+            listings[idx].is_bait = true;
+            bait_ignored += 1;
+        } else {
+            listings[idx].is_bait = false;
+            clean_divs.push(d);
+        }
+    }
+    if clean_divs.is_empty() {
+        clean_divs = sorted_raw;
+    } else {
+        clean_divs.sort_by(|a, b| a.total_cmp(b));
+    }
+
+    let n = clean_divs.len();
+    let median = clean_divs[n / 2];
+    let p25 = clean_divs[n / 4];
+    let p75 = clean_divs[(n * 3 / 4).min(n - 1)];
+    let p90 = clean_divs[(n * 9 / 10).min(n - 1)].max(median * 1.35);
     let ex_per_div = rates.exalted_per_divine.max(1.0);
     let confidence = if n >= 10 {
         "Alta"
@@ -1463,21 +1598,90 @@ pub fn estimate_market_value(
     };
 
     if median >= 0.45 {
+        let rec = (median * 10.0).round() / 10.0;
+        let quick = ((median * 0.88) * 10.0).round() / 10.0;
+        let drop1 = ((median * 0.80) * 10.0).round() / 10.0;
+        let top_lbl = if p90 >= 10.0 {
+            format!("{:.0} div", p90.round())
+        } else {
+            format!("{:.1} div", p90)
+        };
+        let rec_str = if rec >= 10.0 || (rec.fract()).abs() < 0.05 {
+            format!("{:.0} div", rec.round())
+        } else {
+            format!("{:.1} div", rec)
+        };
+        let copy_num = if rec >= 10.0 || (rec.fract()).abs() < 0.05 {
+            format!("{:.0}", rec.round())
+        } else {
+            format!("{:.1}", rec)
+        };
         Some(PriceEstimate {
-            headline: format!("≈ {:.2} div", median),
-            range_text: format!("Rango: {:.2}–{:.2} div", p25, p75),
+            headline: format!("≈ {rec_str}"),
+            recommended_text: rec_str,
+            quick_sell_text: format!(
+                "Venta rápida {:.1} · Si no se mueve en 1 día, baja a {:.1}",
+                quick, drop1
+            ),
+            cluster_text: format!("{:.1}–{:.1} div", p25, p75),
+            comparables: n,
+            bait_ignored,
             confidence,
+            copy_price_text: format!("~b/o {copy_num} divine"),
+            why_not_more: explain_why_not_more(item, &top_lbl),
         })
     } else {
+        let rec_ex = (median * ex_per_div).round().max(1.0);
+        let quick_ex = (rec_ex * 0.88).round().max(1.0);
+        let drop_ex = (rec_ex * 0.80).round().max(1.0);
+        let p25_ex = (p25 * ex_per_div).round().max(1.0);
+        let p75_ex = (p75 * ex_per_div).round().max(1.0);
+        let top_lbl = format!("{:.0} ex", (p90 * ex_per_div).round().max(rec_ex + 5.0));
         Some(PriceEstimate {
-            headline: format!("≈ {:.0} ex", (median * ex_per_div).round()),
-            range_text: format!(
-                "Rango: {:.0}–{:.0} ex",
-                (p25 * ex_per_div).round(),
-                (p75 * ex_per_div).round()
+            headline: format!("≈ {:.0} ex", rec_ex),
+            recommended_text: format!("{:.0} ex", rec_ex),
+            quick_sell_text: format!(
+                "Venta rápida {:.0} ex · Si no se mueve en 1 día, baja a {:.0} ex",
+                quick_ex, drop_ex
             ),
+            cluster_text: format!("{:.0}–{:.0} ex", p25_ex, p75_ex),
+            comparables: n,
+            bait_ignored,
             confidence,
+            copy_price_text: format!("~b/o {:.0} exalted", rec_ex),
+            why_not_more: explain_why_not_more(item, &top_lbl),
         })
+    }
+}
+
+/// Copies a UTF-16 string to the Windows clipboard (used by the "Copiar precio" button).
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        let ok = if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                let _ = GlobalUnlock(hmem);
+                SetClipboardData(13, windows::Win32::Foundation::HANDLE(hmem.0)).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let _ = CloseClipboard();
+        ok
     }
 }
 
@@ -1664,6 +1868,7 @@ pub fn query_trade2_for_item(
                     price_currency: cur,
                     indexed_ago: indexed,
                     is_ange,
+                    is_bait: false,
                     ilvl,
                     quality,
                     account,
@@ -1672,7 +1877,7 @@ pub fn query_trade2_for_item(
         }
     }
 
-    let estimate = estimate_market_value(&listings, rates);
+    let estimate = estimate_market_value(item, &mut listings, rates);
     Ok(TradeSearchResult {
         total,
         query_id,
@@ -1875,12 +2080,23 @@ Item Level: 72
             exalted_per_divine: 200.0,
             chaos_per_divine: 30.0,
         };
-        let listings = vec![
+        let mut listings = vec![
+            MarketListing {
+                price_amount: 0.2, // bait outlier!
+                price_currency: "div".into(),
+                indexed_ago: "3d".into(),
+                is_ange: true,
+                is_bait: false,
+                ilvl: Some(82),
+                quality: Some(20),
+                account: "Bait".into(),
+            },
             MarketListing {
                 price_amount: 1.0,
                 price_currency: "div".into(),
                 indexed_ago: "1h".into(),
                 is_ange: true,
+                is_bait: false,
                 ilvl: Some(82),
                 quality: Some(20),
                 account: "A".into(),
@@ -1890,6 +2106,7 @@ Item Level: 72
                 price_currency: "div".into(),
                 indexed_ago: "2h".into(),
                 is_ange: true,
+                is_bait: false,
                 ilvl: Some(82),
                 quality: Some(20),
                 account: "B".into(),
@@ -1899,12 +2116,16 @@ Item Level: 72
                 price_currency: "div".into(),
                 indexed_ago: "3h".into(),
                 is_ange: true,
+                is_bait: false,
                 ilvl: Some(82),
                 quality: Some(20),
                 account: "C".into(),
             },
         ];
-        let est = estimate_market_value(&listings, &rates).expect("estimate");
-        assert_eq!(est.headline, "≈ 1.50 div");
+        let est = estimate_market_value(&item, &mut listings, &rates).expect("estimate");
+        assert_eq!(est.recommended_text, "1.5 div");
+        assert_eq!(est.bait_ignored, 1);
+        assert!(listings[0].is_bait);
+        assert!(est.why_not_more.contains("Por qué no vale"));
     }
 }

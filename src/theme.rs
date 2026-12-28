@@ -1,6 +1,6 @@
 //! Application color themes for RunePOE2 (GUI dashboard, charts, and Ctrl+D Price Check overlay).
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeId {
@@ -111,7 +111,12 @@ pub const PALETTE_SAKURA: ThemePalette = ThemePalette {
     red: (251, 113, 133),         // Coral rose (#FB7185)
 };
 
+pub const FONT_FAMILIES: [&str; 4] = ["Segoe UI", "Bahnschrift", "Consolas", "Georgia"];
+
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_FONT_IDX: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_FONT_BOLD: AtomicBool = AtomicBool::new(false);
+static ACTIVE_FONT_DELTA: AtomicI32 = AtomicI32::new(0); // -2..=+4 px
 
 pub fn set_active_theme(id: ThemeId) {
     ACTIVE_THEME.store(id as u8, Ordering::Relaxed);
@@ -119,6 +124,48 @@ pub fn set_active_theme(id: ThemeId) {
 
 pub fn set_active_theme_by_name(name: &str) {
     set_active_theme(ThemeId::from_name(name));
+}
+
+pub fn set_font_settings(family: &str, bold: bool, size_delta: i32) {
+    let idx = FONT_FAMILIES
+        .iter()
+        .position(|f| f.eq_ignore_ascii_case(family.trim()))
+        .unwrap_or(0) as u8;
+    ACTIVE_FONT_IDX.store(idx, Ordering::Relaxed);
+    ACTIVE_FONT_BOLD.store(bold, Ordering::Relaxed);
+    ACTIVE_FONT_DELTA.store(size_delta.clamp(-2, 4), Ordering::Relaxed);
+}
+
+pub fn active_font_family() -> &'static str {
+    let idx = ACTIVE_FONT_IDX.load(Ordering::Relaxed) as usize;
+    FONT_FAMILIES.get(idx).copied().unwrap_or("Segoe UI")
+}
+
+pub fn active_font_bold() -> bool {
+    ACTIVE_FONT_BOLD.load(Ordering::Relaxed)
+}
+
+pub fn active_font_delta() -> i32 {
+    ACTIVE_FONT_DELTA.load(Ordering::Relaxed).clamp(-2, 4)
+}
+
+/// Scales a Win32 font height (positive or negative) by the user's size delta.
+pub fn scale_font_height(base: i32) -> i32 {
+    let d = active_font_delta();
+    if base < 0 {
+        (base - d).min(-8)
+    } else {
+        (base + d).max(8)
+    }
+}
+
+/// Applies the user's global bold toggle to a Win32 font weight (400..=700).
+pub fn apply_font_weight(base_weight: i32) -> i32 {
+    if active_font_bold() {
+        (base_weight + 200).min(700)
+    } else {
+        base_weight
+    }
 }
 
 pub fn active_theme_id() -> ThemeId {
