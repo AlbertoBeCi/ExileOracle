@@ -404,10 +404,19 @@ pub struct MarketListing {
     pub price_currency: String,
     pub indexed_ago: String,
     pub is_ange: bool,
-    pub is_bait: bool,
     pub ilvl: Option<u32>,
     pub quality: Option<u32>,
     pub account: String,
+    // Full item details for the eye-icon side preview
+    pub item_title: String,
+    pub item_base: String,
+    pub rarity: String,
+    pub corrupted: bool,
+    pub rune_sockets: usize,
+    pub properties: Vec<String>,
+    pub rune_mods: Vec<String>,
+    pub implicit_mods: Vec<String>,
+    pub explicit_mods: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -418,7 +427,6 @@ pub struct PriceEstimate {
     pub quick_sell_text: String,
     pub cluster_text: String,
     pub comparables: usize,
-    pub bait_ignored: usize,
     pub confidence: &'static str,
     pub copy_price_text: String,
     pub why_not_more: String,
@@ -1545,43 +1553,21 @@ pub fn explain_why_not_more(item: &ParsedItem, top_label: &str) -> String {
     }
 }
 
-/// Computes recommended sale price (filtering lowball/bait outliers), quick-sell targets,
-/// cluster range (P25–P75), confidence, and "Por qué no vale más" explanation.
+/// Computes recommended sale price (all listings included, no bait filtering),
+/// quick-sell targets, cluster range (P25–P75), confidence, and "Por qué no vale más".
 pub fn estimate_market_value(
     item: &ParsedItem,
-    listings: &mut [MarketListing],
+    listings: &[MarketListing],
     rates: &CurrencyRates,
 ) -> Option<PriceEstimate> {
-    let raw_divs: Vec<(usize, f64)> = listings
+    let mut clean_divs: Vec<f64> = listings
         .iter()
-        .enumerate()
-        .filter_map(|(i, l)| listing_to_div(l, rates).map(|d| (i, d)))
+        .filter_map(|l| listing_to_div(l, rates))
         .collect();
-    if raw_divs.is_empty() {
+    if clean_divs.is_empty() {
         return None;
     }
-
-    let mut sorted_raw: Vec<f64> = raw_divs.iter().map(|&(_, d)| d).collect();
-    sorted_raw.sort_by(|a, b| a.total_cmp(b));
-    let raw_med = sorted_raw[sorted_raw.len() / 2];
-
-    // Flag price-fixer / bait outliers (< 55% of raw median when we have >= 4 listings)
-    let mut clean_divs = Vec::new();
-    let mut bait_ignored = 0usize;
-    for (idx, d) in raw_divs {
-        if sorted_raw.len() >= 4 && d < raw_med * 0.55 {
-            listings[idx].is_bait = true;
-            bait_ignored += 1;
-        } else {
-            listings[idx].is_bait = false;
-            clean_divs.push(d);
-        }
-    }
-    if clean_divs.is_empty() {
-        clean_divs = sorted_raw;
-    } else {
-        clean_divs.sort_by(|a, b| a.total_cmp(b));
-    }
+    clean_divs.sort_by(|a, b| a.total_cmp(b));
 
     let n = clean_divs.len();
     let median = clean_divs[n / 2];
@@ -1625,7 +1611,6 @@ pub fn estimate_market_value(
             ),
             cluster_text: format!("{:.1}–{:.1} div", p25, p75),
             comparables: n,
-            bait_ignored,
             confidence,
             copy_price_text: format!("~b/o {copy_num} divine"),
             why_not_more: explain_why_not_more(item, &top_lbl),
@@ -1646,7 +1631,6 @@ pub fn estimate_market_value(
             ),
             cluster_text: format!("{:.0}–{:.0} ex", p25_ex, p75_ex),
             comparables: n,
-            bait_ignored,
             confidence,
             copy_price_text: format!("~b/o {:.0} exalted", rec_ex),
             why_not_more: explain_why_not_more(item, &top_lbl),
@@ -1725,6 +1709,53 @@ fn short_currency(cur: &str) -> String {
         "mirror" => "mir".to_string(),
         other => other.to_string(),
     }
+}
+
+fn extract_str_array(obj: &Value, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_properties_from_item_json(item: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(props) = item.get("properties").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for p in props {
+        let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name.trim().is_empty() {
+            continue;
+        }
+        let vals: Vec<String> = p
+            .get("values")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|pair| {
+                        pair.as_array()
+                            .and_then(|a| a.first())
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if vals.is_empty() {
+            out.push(name.to_string());
+        } else {
+            out.push(format!("{name}: {}", vals.join(", ")));
+        }
+    }
+    out
 }
 
 fn extract_quality_from_item_json(item: &Value) -> Option<u32> {
@@ -1857,27 +1888,86 @@ pub fn query_trade2_for_item(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let ilvl = entry
-                    .get("item")
+                let item_json = entry.get("item");
+                let ilvl = item_json
                     .and_then(|i| i.get("ilvl"))
                     .and_then(|v| v.as_u64())
                     .map(|v| v as u32);
-                let quality = entry.get("item").and_then(extract_quality_from_item_json);
+                let quality = item_json.and_then(extract_quality_from_item_json);
+                let item_name = item_json
+                    .and_then(|i| i.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let item_base = item_json
+                    .and_then(|i| i.get("baseType").or_else(|| i.get("typeLine")))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let item_title = if !item_name.is_empty() && item_name != item_base {
+                    format!("{item_name} — {item_base}")
+                } else if !item_name.is_empty() {
+                    item_name
+                } else {
+                    item_base.clone()
+                };
+                let rarity = item_json
+                    .and_then(|i| i.get("rarity"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Rare")
+                    .to_string();
+                let corrupted = item_json
+                    .and_then(|i| i.get("corrupted"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let rune_sockets = item_json
+                    .and_then(|i| i.get("sockets"))
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let properties = item_json
+                    .map(extract_properties_from_item_json)
+                    .unwrap_or_default();
+                let rune_mods = item_json
+                    .map(|i| extract_str_array(i, "runeMods"))
+                    .unwrap_or_default();
+                let mut implicit_mods = item_json
+                    .map(|i| extract_str_array(i, "enchantMods"))
+                    .unwrap_or_default();
+                if let Some(i) = item_json {
+                    implicit_mods.extend(extract_str_array(i, "implicitMods"));
+                }
+                let mut explicit_mods = Vec::new();
+                if let Some(i) = item_json {
+                    for k in ["fracturedMods", "explicitMods", "desecratedMods", "craftedMods"] {
+                        explicit_mods.extend(extract_str_array(i, k));
+                    }
+                }
                 listings.push(MarketListing {
                     price_amount: amount,
                     price_currency: cur,
                     indexed_ago: indexed,
                     is_ange,
-                    is_bait: false,
                     ilvl,
                     quality,
                     account,
+                    item_title,
+                    item_base,
+                    rarity,
+                    corrupted,
+                    rune_sockets,
+                    properties,
+                    rune_mods,
+                    implicit_mods,
+                    explicit_mods,
                 });
             }
         }
     }
 
-    let estimate = estimate_market_value(item, &mut listings, rates);
+    let estimate = estimate_market_value(item, &listings, rates);
     Ok(TradeSearchResult {
         total,
         query_id,
@@ -2080,52 +2170,28 @@ Item Level: 72
             exalted_per_divine: 200.0,
             chaos_per_divine: 30.0,
         };
-        let mut listings = vec![
-            MarketListing {
-                price_amount: 0.2, // bait outlier!
-                price_currency: "div".into(),
-                indexed_ago: "3d".into(),
-                is_ange: true,
-                is_bait: false,
-                ilvl: Some(82),
-                quality: Some(20),
-                account: "Bait".into(),
-            },
-            MarketListing {
-                price_amount: 1.0,
-                price_currency: "div".into(),
-                indexed_ago: "1h".into(),
-                is_ange: true,
-                is_bait: false,
-                ilvl: Some(82),
-                quality: Some(20),
-                account: "A".into(),
-            },
-            MarketListing {
-                price_amount: 1.5,
-                price_currency: "div".into(),
-                indexed_ago: "2h".into(),
-                is_ange: true,
-                is_bait: false,
-                ilvl: Some(82),
-                quality: Some(20),
-                account: "B".into(),
-            },
-            MarketListing {
-                price_amount: 2.0,
-                price_currency: "div".into(),
-                indexed_ago: "3h".into(),
-                is_ange: true,
-                is_bait: false,
-                ilvl: Some(82),
-                quality: Some(20),
-                account: "C".into(),
-            },
-        ];
-        let est = estimate_market_value(&item, &mut listings, &rates).expect("estimate");
+        let mk_lst = |amt: f64, acct: &str| MarketListing {
+            price_amount: amt,
+            price_currency: "div".into(),
+            indexed_ago: "1h".into(),
+            is_ange: true,
+            ilvl: Some(82),
+            quality: Some(20),
+            account: acct.into(),
+            item_title: "Abyssal Cuirass".into(),
+            item_base: "Glorious Plate".into(),
+            rarity: "Rare".into(),
+            corrupted: true,
+            rune_sockets: 3,
+            properties: vec!["Armour: 1736".into()],
+            rune_mods: vec!["54% increased Armour".into()],
+            implicit_mods: vec![],
+            explicit_mods: vec!["+246 to maximum Life".into()],
+        };
+        let listings = vec![mk_lst(1.0, "A"), mk_lst(1.5, "B"), mk_lst(2.0, "C")];
+        let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
         assert_eq!(est.recommended_text, "1.5 div");
-        assert_eq!(est.bait_ignored, 1);
-        assert!(listings[0].is_bait);
+        assert_eq!(est.comparables, 3);
         assert!(est.why_not_more.contains("Por qué no vale"));
     }
 }

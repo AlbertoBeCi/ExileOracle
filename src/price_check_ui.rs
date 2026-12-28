@@ -7,7 +7,7 @@
 
 use crate::item_price_check::{
     copy_text_to_clipboard, query_trade2_for_item, CurrencyFilter, IndexedFilter, ItemRarity,
-    LocalPriceMatch, ModKind, ParsedItem, SearchMode, SearchOptions, SearchPreset,
+    LocalPriceMatch, MarketListing, ModKind, ParsedItem, SearchMode, SearchOptions, SearchPreset,
     TradeSearchResult,
 };
 use crate::prices::{format_div_ex_cha, CurrencyRates};
@@ -19,20 +19,22 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD,
+    FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, LoadCursorW, PostMessageW,
-    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow,
-    HTCAPTION, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, GetWindowRect, LoadCursorW,
+    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos,
+    ShowWindow, HTCAPTION, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SHOW_PC: u32 = WM_APP + 30;
@@ -120,12 +122,18 @@ enum HitAction {
     ToggleMod(usize),
     DecMod(usize),
     IncMod(usize),
+    EyePreview(usize),
 }
 
 static PC_HWND: AtomicIsize = AtomicIsize::new(0);
+static PREVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
+static PREVIEW_LISTING: Mutex<Option<MarketListing>> = Mutex::new(None);
 static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
 static PC_HITS: Mutex<Vec<((i32, i32, i32, i32), HitAction)>> = Mutex::new(Vec::new());
 static PC_HOVER: Mutex<Option<HitAction>> = Mutex::new(None);
+
+const PREVIEW_W: i32 = 376;
+const PREVIEW_H: i32 = 460;
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -226,7 +234,304 @@ pub fn create_price_check_window() -> Result<(), String> {
 
         PC_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         let _ = ShowWindow(hwnd, SW_HIDE);
+
+        // Secondary hover preview window for inspecting exact Trade 2 listing items
+        let pv_class = w!("RunePOE2ItemPreviewPopup");
+        let pwc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(preview_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(pv_class.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassExW(&pwc);
+        let pv_hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            pv_class,
+            w!("RunePOE2 Item Preview"),
+            WS_POPUP,
+            0,
+            0,
+            PREVIEW_W,
+            PREVIEW_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW Preview: {e}"))?;
+        PREVIEW_HWND.store(pv_hwnd.0 as isize, Ordering::SeqCst);
+        let _ = ShowWindow(pv_hwnd, SW_HIDE);
         Ok(())
+    }
+}
+
+unsafe fn hide_preview_window() {
+    let raw = PREVIEW_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        let _ = ShowWindow(HWND(raw as *mut _), SW_HIDE);
+    }
+}
+
+unsafe fn show_preview_for_listing(main_hwnd: HWND, idx: usize) {
+    let lst = PC_STATE.lock().ok().and_then(|g| {
+        g.as_ref().and_then(|s| match &s.search {
+            SearchStatus::Done(r) => r.listings.get(idx).cloned(),
+            _ => None,
+        })
+    });
+    let Some(item_lst) = lst else {
+        hide_preview_window();
+        return;
+    };
+    *PREVIEW_LISTING.lock().unwrap() = Some(item_lst);
+
+    let pv_raw = PREVIEW_HWND.load(Ordering::SeqCst);
+    if pv_raw == 0 {
+        return;
+    }
+    let pv_hwnd = HWND(pv_raw as *mut _);
+    let mut main_rc = RECT::default();
+    let _ = GetWindowRect(main_hwnd, &mut main_rc);
+    let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+    let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+
+    let mut x = main_rc.right + 8;
+    if x + PREVIEW_W > sw - 8 {
+        x = (main_rc.left - PREVIEW_W - 8).max(8);
+    }
+    let y = main_rc.top.clamp(12, (sh - PREVIEW_H - 12).max(12));
+    let _ = SetWindowPos(
+        pv_hwnd,
+        HWND_TOPMOST,
+        x,
+        y,
+        PREVIEW_W,
+        PREVIEW_H,
+        SWP_SHOWWINDOW | SWP_NOACTIVATE,
+    );
+    let _ = InvalidateRect(pv_hwnd, None, false);
+}
+
+unsafe fn draw_eye_icon(hdc: HDC, r: (i32, i32, i32, i32), active: bool, col: (u8, u8, u8), bg: (u8, u8, u8)) {
+    let cx = (r.0 + r.2) / 2;
+    let cy = (r.1 + r.3) / 2;
+    draw_round(hdc, r, 4, bg, col);
+    let pen = CreatePen(PS_SOLID, 1, rgb(col));
+    let br_bg = CreateSolidBrush(rgb(bg));
+    let op = SelectObject(hdc, pen);
+    let ob = SelectObject(hdc, br_bg);
+    let _ = Ellipse(hdc, cx - 7, cy - 4, cx + 7, cy + 4);
+    SelectObject(hdc, ob);
+    let _ = DeleteObject(br_bg);
+    let br_pupil = CreateSolidBrush(rgb(if active { col } else { col }));
+    let ob2 = SelectObject(hdc, br_pupil);
+    let _ = Ellipse(hdc, cx - 2, cy - 2, cx + 3, cy + 3);
+    SelectObject(hdc, ob2);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(br_pupil);
+    let _ = DeleteObject(pen);
+}
+
+unsafe fn paint_preview_window(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc_win = BeginPaint(hwnd, &mut ps);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let cw = (rc.right - rc.left).max(1);
+    let ch = (rc.bottom - rc.top).max(1);
+
+    let hdc = CreateCompatibleDC(hdc_win);
+    let bmp = CreateCompatibleBitmap(hdc_win, cw, ch);
+    let old_bmp = SelectObject(hdc, bmp);
+
+    let p = palette();
+    let bg_br = CreateSolidBrush(rgb(p.bg));
+    FillRect(hdc, &rc, bg_br);
+    let _ = DeleteObject(bg_br);
+    draw_round(hdc, (0, 0, cw - 1, ch - 1), 9, p.bg, p.gold);
+
+    SetBkMode(hdc, TRANSPARENT);
+    let f_title = mk_font(-15, FW_BOLD.0 as i32);
+    let f_sub = mk_font(-12, FW_SEMIBOLD.0 as i32);
+    let f_small = mk_font(-11, FW_NORMAL.0 as i32);
+    let old_font = SelectObject(hdc, f_title);
+
+    if let Some(lst) = PREVIEW_LISTING.lock().unwrap().clone() {
+        let rarity_col = if lst.rarity.eq_ignore_ascii_case("unique") {
+            (224, 132, 68)
+        } else if lst.rarity.eq_ignore_ascii_case("rare") {
+            p.gold_bright
+        } else {
+            p.cyan_bright
+        };
+        draw_round(hdc, (8, 8, cw - 8, 42), 6, p.card, p.border);
+        SelectObject(hdc, f_title);
+        SetTextColor(hdc, rgb(rarity_col));
+        let heading = if lst.item_title.is_empty() {
+            lst.item_base.clone()
+        } else {
+            lst.item_title.clone()
+        };
+        draw_text(
+            hdc,
+            &heading,
+            (16, 10, cw - 16, 40),
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
+
+        let mut y = 50;
+        // Meta pills: Rarity · iLvL · Sockets · Q%
+        let mut meta = vec![lst.rarity.clone()];
+        if let Some(ilvl) = lst.ilvl {
+            meta.push(format!("iLvL {ilvl}"));
+        }
+        if lst.rune_sockets > 0 {
+            meta.push(format!("Sockets: {}", lst.rune_sockets));
+        }
+        if let Some(q) = lst.quality {
+            meta.push(format!("Q +{q}%"));
+        }
+        SelectObject(hdc, f_small);
+        SetTextColor(hdc, rgb(p.text_muted));
+        draw_text(
+            hdc,
+            &meta.join("  ·  "),
+            (14, y, cw - 14, y + 18),
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+        );
+        y += 22;
+
+        // Properties (Armour, EV, ES, DPS)
+        for prop in lst.properties.iter().take(4) {
+            if prop.starts_with("Quality") {
+                continue;
+            }
+            SelectObject(hdc, f_sub);
+            SetTextColor(hdc, rgb(p.text));
+            draw_text(
+                hdc,
+                prop,
+                (16, y, cw - 16, y + 18),
+                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+            );
+            y += 18;
+        }
+        y += 4;
+
+        // Rune / Augment mods
+        if !lst.rune_mods.is_empty() {
+            draw_round(hdc, (12, y, cw - 12, y + 1), 1, p.border_subtle, p.border_subtle);
+            y += 6;
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.cyan_bright));
+            for rm in &lst.rune_mods {
+                if y + 20 > ch - 52 {
+                    break;
+                }
+                draw_text(
+                    hdc,
+                    rm,
+                    (16, y, cw - 16, y + 18),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+                y += 18;
+            }
+            y += 4;
+        }
+
+        // Implicit / Enchant mods
+        if !lst.implicit_mods.is_empty() {
+            draw_round(hdc, (12, y, cw - 12, y + 1), 1, p.border_subtle, p.border_subtle);
+            y += 6;
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.gold_bright));
+            for im in &lst.implicit_mods {
+                if y + 20 > ch - 52 {
+                    break;
+                }
+                draw_text(
+                    hdc,
+                    im,
+                    (16, y, cw - 16, y + 18),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+                y += 18;
+            }
+            y += 4;
+        }
+
+        // Explicit / Fractured / Desecrated mods
+        if !lst.explicit_mods.is_empty() {
+            draw_round(hdc, (12, y, cw - 12, y + 1), 1, p.border_subtle, p.border_subtle);
+            y += 6;
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.text));
+            for em in &lst.explicit_mods {
+                if y + 20 > ch - 56 {
+                    break;
+                }
+                draw_text(
+                    hdc,
+                    em,
+                    (16, y, cw - 16, y + 18),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+                y += 19;
+            }
+        }
+
+        if lst.corrupted && y + 22 <= ch - 40 {
+            y += 4;
+            let cr = (cw / 2 - 48, y, cw / 2 + 48, y + 20);
+            draw_round(hdc, cr, 4, (64, 20, 30), p.red);
+            SelectObject(hdc, f_sub);
+            SetTextColor(hdc, rgb(p.red));
+            draw_text(hdc, "CORRUPTED", cr, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+        }
+
+        // Footer: Price + seller + age
+        let foot_r = (10, ch - 36, cw - 10, ch - 10);
+        draw_round(hdc, foot_r, 6, p.gold_fill, p.gold);
+        SelectObject(hdc, f_sub);
+        SetTextColor(hdc, rgb(p.gold_bright));
+        let p_str = if lst.price_amount.fract().abs() < 0.05 {
+            format!("{:.0}× {}", lst.price_amount, lst.price_currency)
+        } else {
+            format!("{:.1}× {}", lst.price_amount, lst.price_currency)
+        };
+        draw_text(
+            hdc,
+            &format!("{p_str}  ·  {}  ·  hace {}", lst.account, lst.indexed_ago),
+            (foot_r.0 + 8, foot_r.1, foot_r.2 - 8, foot_r.3),
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
+    }
+
+    let _ = BitBlt(hdc_win, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, old_font);
+    SelectObject(hdc, old_bmp);
+    let _ = DeleteObject(f_title);
+    let _ = DeleteObject(f_sub);
+    let _ = DeleteObject(f_small);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(hdc);
+    let _ = EndPaint(hwnd, &ps);
+}
+
+unsafe extern "system" fn preview_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            paint_preview_window(hwnd);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -940,10 +1245,10 @@ unsafe fn paint_popup(hwnd: HWND) {
     let hdr_y = res_r.1 + 4;
     SelectObject(hdc, f_small);
     SetTextColor(hdc, rgb(p.text_muted));
-    draw_text(hdc, "Precio", (res_r.0 + 12, hdr_y, res_r.0 + 112, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "iLvL", (res_r.0 + 116, hdr_y, res_r.0 + 160, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Q%", (res_r.0 + 164, hdr_y, res_r.0 + 210, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Cuenta", (res_r.0 + 218, hdr_y, res_r.2 - 92, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Precio", (res_r.0 + 36, hdr_y, res_r.0 + 128, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "iLvL", (res_r.0 + 130, hdr_y, res_r.0 + 172, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Q%", (res_r.0 + 176, hdr_y, res_r.0 + 218, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Cuenta", (res_r.0 + 224, hdr_y, res_r.2 - 92, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
     draw_text(hdc, "Listado", (res_r.2 - 90, hdr_y, res_r.2 - 10, hdr_y + 18), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
     if let SearchStatus::Done(ref res) = state.search {
@@ -961,36 +1266,46 @@ unsafe fn paint_popup(hwnd: HWND) {
             let max_rows = ((res_r.3 - (hdr_y + 24)) / row_h).max(1) as usize;
             let start = state.list_scroll.min(res.listings.len().saturating_sub(1));
             for (ri, lst) in res.listings.iter().skip(start).take(max_rows).enumerate() {
+                let abs_idx = start + ri;
                 let ly = hdr_y + 22 + ri as i32 * row_h;
-                if ri % 2 == 1 {
-                    draw_round(hdc, (res_r.0 + 6, ly, res_r.2 - 6, ly + row_h - 2), 4, p.row_alt, p.row_alt);
+                let is_eye_h = hover == Some(HitAction::EyePreview(abs_idx));
+                if ri % 2 == 1 || is_eye_h {
+                    let row_bg = if is_eye_h { p.row_hov } else { p.row_alt };
+                    draw_round(hdc, (res_r.0 + 6, ly, res_r.2 - 6, ly + row_h - 2), 4, row_bg, row_bg);
                 }
+
+                // Eye icon button at left of every row (hover to inspect exact Trade 2 item)
+                let eye_r = (res_r.0 + 9, ly + 2, res_r.0 + 31, ly + row_h - 4);
+                draw_eye_icon(
+                    hdc,
+                    eye_r,
+                    is_eye_h,
+                    if is_eye_h { p.gold_bright } else { p.text_muted },
+                    if is_eye_h { p.gold_fill } else { p.input },
+                );
+                hits.push((eye_r, HitAction::EyePreview(abs_idx)));
+
                 SelectObject(hdc, f_sub);
-                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.gold_bright }));
+                SetTextColor(hdc, rgb(p.gold_bright));
                 let p_str = if lst.price_amount.fract().abs() < 0.05 {
                     format!("{:.0}× {}", lst.price_amount, lst.price_currency)
                 } else {
                     format!("{:.1}× {}", lst.price_amount, lst.price_currency)
                 };
-                draw_text(hdc, &p_str, (res_r.0 + 12, ly, res_r.0 + 112, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &p_str, (res_r.0 + 36, ly, res_r.0 + 128, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
                 SelectObject(hdc, f_small);
-                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.text_soft }));
+                SetTextColor(hdc, rgb(p.text_soft));
                 let ilvl_s = lst.ilvl.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-                draw_text(hdc, &ilvl_s, (res_r.0 + 116, ly, res_r.0 + 160, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &ilvl_s, (res_r.0 + 130, ly, res_r.0 + 172, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
                 let q_s = lst.quality.map(|v| format!("{v}%")).unwrap_or_else(|| "-".into());
-                draw_text(hdc, &q_s, (res_r.0 + 164, ly, res_r.0 + 210, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &q_s, (res_r.0 + 176, ly, res_r.0 + 218, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
-                let acct_disp = if lst.is_bait {
-                    "Precio cebo ignorado".to_string()
-                } else {
-                    lst.account.clone()
-                };
-                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else if lst.is_ange { p.cyan_bright } else { p.text_muted }));
-                draw_text(hdc, &acct_disp, (res_r.0 + 218, ly, res_r.2 - 92, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
+                SetTextColor(hdc, rgb(if lst.is_ange { p.cyan_bright } else { p.text_muted }));
+                draw_text(hdc, &lst.account, (res_r.0 + 224, ly, res_r.2 - 92, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
-                SetTextColor(hdc, rgb(if lst.is_bait { p.red } else { p.text_muted }));
+                SetTextColor(hdc, rgb(p.text_muted));
                 draw_text(hdc, &format!("hace {}", lst.indexed_ago), (res_r.2 - 90, ly, res_r.2 - 10, ly + row_h - 2), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
             }
         }
@@ -1091,12 +1406,17 @@ unsafe extern "system" fn pc_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_APP_SHOW_PC => {
+            hide_preview_window();
             reposition_popup_beside_inventory(hwnd);
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_APP_REFRESH_PC => {
             let _ = InvalidateRect(hwnd, None, false);
+            let pv_raw = PREVIEW_HWND.load(Ordering::SeqCst);
+            if pv_raw != 0 {
+                let _ = InvalidateRect(HWND(pv_raw as *mut _), None, false);
+            }
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -1120,6 +1440,7 @@ unsafe extern "system" fn pc_wnd_proc(
                 if had_dd {
                     let _ = InvalidateRect(hwnd, None, false);
                 } else {
+                    hide_preview_window();
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
             }
@@ -1147,6 +1468,11 @@ unsafe extern "system" fn pc_wnd_proc(
             if *hv != found {
                 *hv = found;
                 drop(hv);
+                if let Some(HitAction::EyePreview(idx)) = found {
+                    show_preview_for_listing(hwnd, idx);
+                } else {
+                    hide_preview_window();
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1195,6 +1521,7 @@ unsafe extern "system" fn pc_wnd_proc(
             let Some(action) = act else {
                 // Grabbing the top header bar drags the popup smoothly
                 if y <= 46 {
+                    hide_preview_window();
                     let _ = ReleaseCapture();
                     let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
                     return LRESULT(0);
@@ -1215,10 +1542,12 @@ unsafe extern "system" fn pc_wnd_proc(
             let mut trigger_search = false;
             match action {
                 HitAction::Close => {
+                    hide_preview_window();
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
                 }
                 HitAction::RefreshSearch => {
+                    hide_preview_window();
                     trigger_search = true;
                 }
                 HitAction::CopyPrice => {
