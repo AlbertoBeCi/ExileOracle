@@ -406,8 +406,21 @@ fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Opt
                             continue;
                         }
                     }
-                    let eff = sc - if ch == b'1' { 0.04 } else { 0.0 };
-                    cands.push((eff, sc, x, x + tw, y, ch));
+                    // A real '2' has a solid horizontal bottom bar reaching bottom-right; a '7' is empty there
+                    let mut final_ch = ch;
+                    if ch == b'7' {
+                        let has_bottom_right_bar = (y + th - 2..(y + th + 1).min(CROP_HI_H)).any(|ry| {
+                            let right_cnt = ((x + tw / 2)..(x + tw + 1).min(CROP_HI_W))
+                                .filter(|&rx| map[ry * CROP_HI_W + rx] > 0.45)
+                                .count();
+                            right_cnt >= 2
+                        });
+                        if has_bottom_right_bar {
+                            final_ch = b'2';
+                        }
+                    }
+                    let eff = sc - if final_ch == b'1' { 0.04 } else { 0.0 };
+                    cands.push((eff, sc, x, x + tw, y, final_ch));
                 }
             }
         }
