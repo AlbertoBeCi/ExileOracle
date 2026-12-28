@@ -527,6 +527,9 @@ pub struct PriceEstimate {
     pub quick_sell_text: String,
     pub cluster_text: String,
     pub comparables: usize,
+    pub min_div: f64,
+    pub max_div: f64,
+    pub floor_div: f64,
     pub confidence: &'static str,
     pub copy_price_text: String,
     pub why_not_more: String,
@@ -1925,84 +1928,366 @@ pub fn explain_why_not_more(item: &ParsedItem, top_label: &str) -> String {
     }
 }
 
-/// Computes recommended sale price (all listings included, no bait filtering),
-/// quick-sell targets, cluster range (P25–P75), confidence, and "Por qué no vale más".
+/// Parses `indexed_ago` strings like `"30m"`, `"4h"`, `"2d"`, `"45s"` into hours.
+pub fn parse_indexed_hours(indexed_ago: &str) -> Option<f64> {
+    let t = indexed_ago.trim().to_ascii_lowercase();
+    if t.is_empty() || t == "-" {
+        return None;
+    }
+    if let Some(s) = t.strip_suffix('s') {
+        return s.trim().parse::<f64>().ok().map(|v| v / 3600.0);
+    }
+    if let Some(m) = t.strip_suffix('m') {
+        return m.trim().parse::<f64>().ok().map(|v| v / 60.0);
+    }
+    if let Some(h) = t.strip_suffix('h') {
+        return h.trim().parse::<f64>().ok();
+    }
+    if let Some(d) = t.strip_suffix('d') {
+        return d.trim().parse::<f64>().ok().map(|v| v * 24.0);
+    }
+    None
+}
+
+/// Extracts total DPS (and physical DPS) from a `MarketListing`'s `properties` strings.
+fn extract_listing_dps(props: &[String]) -> Option<f64> {
+    let mut phys_avg = 0.0f64;
+    let mut ele_avg = 0.0f64;
+    let mut aps = 0.0f64;
+    for p in props {
+        let low = p.to_ascii_lowercase();
+        if let Some(rest) = p.split_once(':').map(|(_, r)| r) {
+            if low.starts_with("physical damage") {
+                phys_avg = parse_damage_ranges_avg(rest);
+            } else if low.starts_with("elemental damage")
+                || low.starts_with("fire damage")
+                || low.starts_with("cold damage")
+                || low.starts_with("lightning damage")
+                || low.starts_with("chaos damage")
+            {
+                ele_avg += parse_damage_ranges_avg(rest);
+            } else if low.starts_with("attacks per second") {
+                if let Some(v) = parse_first_f64(rest) {
+                    aps = v;
+                }
+            }
+        }
+    }
+    if (phys_avg + ele_avg) > 0.0 && aps > 0.0 {
+        Some((phys_avg + ele_avg) * aps)
+    } else {
+        None
+    }
+}
+
+fn format_div_short(v: f64) -> String {
+    let rounded = (v * 10.0).round() / 10.0;
+    if rounded >= 10.0 || rounded.fract().abs() < 0.05 {
+        format!("{:.0}", rounded.round())
+    } else {
+        format!("{:.1}", rounded)
+    }
+}
+
+fn weighted_median(pairs: &[(f64, f64)]) -> f64 {
+    if pairs.is_empty() {
+        return 0.0;
+    }
+    let total_w: f64 = pairs.iter().map(|(_, w)| *w).sum();
+    if total_w <= 0.0 {
+        return pairs[pairs.len() / 2].0;
+    }
+    let target = total_w * 0.5;
+    let mut cum = 0.0;
+    for &(price, w) in pairs {
+        cum += w;
+        if cum >= target {
+            return price;
+        }
+    }
+    pairs.last().unwrap().0
+}
+
+#[derive(Debug, Clone)]
+struct ScoredComparable {
+    price_div: f64,
+    similarity: f64,
+}
+
+/// Computes the "Precio recomendado de venta" box using:
+/// 1) Comparability filter (same base, ilvl ±5, quality ±5, key mods >= 90%, DPS ±10%, Instant Buyout & <= 48h)
+/// 2) Outlier removal (discard > 3x lower-quartile median and > 72h dead listings)
+/// 3) Similarity scoring (0.4 DPS + 0.3 key rolls + 0.2 freshness + 0.1 state)
+/// 4) Similarity-weighted median of the 10 cheapest comparables (never arithmetic mean of all listings)
 pub fn estimate_market_value(
     item: &ParsedItem,
     listings: &[MarketListing],
     rates: &CurrencyRates,
 ) -> Option<PriceEstimate> {
-    let mut clean_divs: Vec<f64> = listings
+    let item_dps = item.total_dps.or(item.phys_dps);
+    let item_fractured = item.mods.iter().any(|m| m.kind == ModKind::Fractured);
+    let item_sockets = item.rune_sockets.unwrap_or(0) as usize;
+    let key_mods: Vec<&ParsedMod> = item
+        .mods
         .iter()
-        .filter_map(|l| listing_to_div(l, rates))
+        .filter(|m| m.enabled && m.kind != ModKind::Pseudo)
         .collect();
-    if clean_divs.is_empty() {
+
+    struct Candidate {
+        price_div: f64,
+        age_hours: f64,
+        dps_sim: f64,
+        roll_sim: f64,
+        state_sim: f64,
+    }
+
+    let mut candidates = Vec::new();
+    for l in listings {
+        let Some(price_div) = listing_to_div(l, rates) else {
+            continue;
+        };
+        // 1) Instant Buyout + <= 48h (and never > 3 days dead price)
+        if !l.is_ange {
+            continue;
+        }
+        let age_hours = parse_indexed_hours(&l.indexed_ago).unwrap_or(24.0);
+        if age_hours > 48.0 {
+            continue;
+        }
+        // Same base
+        if !item.base_type.is_empty()
+            && !l.item_base.is_empty()
+            && !l.item_base.eq_ignore_ascii_case(&item.base_type)
+        {
+            continue;
+        }
+        // ilvl ±5
+        if let (Some(ii), Some(li)) = (item.ilvl, l.ilvl) {
+            if li.abs_diff(ii) > 5 {
+                continue;
+            }
+        }
+        // Similar quality (±5)
+        if let (Some(iq), Some(lq)) = (item.quality, l.quality) {
+            if lq.abs_diff(iq) > 5 {
+                continue;
+            }
+        }
+        // DPS within ±10%
+        let dps_sim = if let Some(idps) = item_dps.filter(|&d| d > 0.0) {
+            if let Some(ldps) = extract_listing_dps(&l.properties) {
+                if (ldps - idps).abs() > idps * 0.10 {
+                    continue;
+                }
+                (1.0 - ((ldps - idps).abs() / (idps * 0.15))).clamp(0.0, 1.0)
+            } else {
+                0.7
+            }
+        } else {
+            1.0
+        };
+
+        // Mandatory key mods with roll >= 90% of valued item
+        let l_has_mods = !l.implicit_mods.is_empty() || !l.explicit_mods.is_empty();
+        let mut roll_sum = 0.0;
+        let mut roll_cnt = 0usize;
+        let mut missing_key = false;
+        if l_has_mods && !key_mods.is_empty() {
+            for km in &key_mods {
+                let matched = l
+                    .implicit_mods
+                    .iter()
+                    .chain(l.explicit_mods.iter())
+                    .find(|lm| {
+                        let lt = normalize_mod_template(&lm.text);
+                        lt == km.template
+                            || lt.contains(&km.template)
+                            || km.template.contains(&lt)
+                    });
+                let Some(lm) = matched else {
+                    missing_key = true;
+                    break;
+                };
+                if let Some(tv) = km.value.filter(|&v| v > 0.0) {
+                    if let Some(lv) = extract_mod_value(&lm.text) {
+                        if lv < tv * 0.90 {
+                            missing_key = true;
+                            break;
+                        }
+                        let diff_ratio = ((lv - tv).abs() / tv.max(1.0)).min(1.0);
+                        roll_sum += (1.0 - diff_ratio).clamp(0.0, 1.0);
+                        roll_cnt += 1;
+                    }
+                } else {
+                    roll_sum += 1.0;
+                    roll_cnt += 1;
+                }
+            }
+        }
+        if missing_key {
+            continue;
+        }
+        let roll_sim = if roll_cnt > 0 {
+            roll_sum / roll_cnt as f64
+        } else {
+            1.0
+        };
+
+        // Same state (fractured, corrupted, sockets)
+        let l_fractured = l
+            .explicit_mods
+            .iter()
+            .any(|m| m.tier.as_deref().map_or(false, |t| t.starts_with('F')));
+        let mut state_pts = 0.0;
+        if l.corrupted == item.corrupted {
+            state_pts += 1.0;
+        }
+        if l_fractured == item_fractured {
+            state_pts += 1.0;
+        }
+        if l.rune_sockets == item_sockets {
+            state_pts += 1.0;
+        }
+        let state_sim = state_pts / 3.0;
+
+        candidates.push(Candidate {
+            price_div,
+            age_hours,
+            dps_sim,
+            roll_sim,
+            state_sim,
+        });
+    }
+
+    if candidates.is_empty() {
         return None;
     }
-    clean_divs.sort_by(|a, b| a.total_cmp(b));
 
-    let n = clean_divs.len();
-    let median = clean_divs[n / 2];
-    let p25 = clean_divs[n / 4];
-    let p75 = clean_divs[(n * 3 / 4).min(n - 1)];
-    let p90 = clean_divs[(n * 9 / 10).min(n - 1)].max(median * 1.35);
-    let ex_per_div = rates.exalted_per_divine.max(1.0);
-    let confidence = if n >= 10 {
-        "Alta"
-    } else if n >= 4 {
-        "Moderada"
+    // 2) Sort by price ascending & clean outliers (> 3x lower-quartile median, > 72h)
+    candidates.sort_by(|a, b| a.price_div.total_cmp(&b.price_div));
+    let q1_len = ((candidates.len() + 3) / 4).max(1);
+    let q1_median = if q1_len % 2 == 0 {
+        (candidates[q1_len / 2 - 1].price_div + candidates[q1_len / 2].price_div) * 0.5
     } else {
-        "Baja"
+        candidates[q1_len / 2].price_div
+    };
+    let outlier_cap = q1_median * 3.0;
+
+    let mut clean: Vec<ScoredComparable> = candidates
+        .into_iter()
+        .filter(|c| c.age_hours <= 72.0 && c.price_div <= outlier_cap)
+        .map(|c| {
+            let fresh_sim = ((48.0 - c.age_hours.clamp(0.0, 48.0)) / 48.0).clamp(0.0, 1.0);
+            let sim = (0.4 * c.dps_sim + 0.3 * c.roll_sim + 0.2 * fresh_sim + 0.1 * c.state_sim)
+                .clamp(0.01, 1.0);
+            ScoredComparable {
+                price_div: c.price_div,
+                similarity: sim,
+            }
+        })
+        .collect();
+
+    if clean.is_empty() {
+        return None;
+    }
+
+    // 3) Take up to 10 cheapest comparables
+    clean.sort_by(|a, b| a.price_div.total_cmp(&b.price_div));
+    let n = clean.len();
+    let min_div = clean[0].price_div;
+    let max_div = clean[n - 1].price_div;
+    let top10 = &clean[..n.min(10)];
+    let m = top10.len();
+
+    let pairs: Vec<(f64, f64)> = top10.iter().map(|c| (c.price_div, c.similarity)).collect();
+    let market_div = weighted_median(&pairs);
+    let quick_div = market_div * 0.9;
+    let p25_div = top10[m / 4].price_div;
+    let patient_div = top10[(m * 3 / 4).min(m - 1)].price_div;
+
+    let dispersion = if p25_div > 0.0 {
+        patient_div / p25_div
+    } else {
+        99.0
+    };
+    let confidence = if n >= 10 && dispersion < 1.5 {
+        "alta"
+    } else if n >= 5 {
+        "media"
+    } else {
+        "baja"
     };
 
-    if median >= 0.45 {
-        let rec = (median * 10.0).round() / 10.0;
-        let quick = ((median * 0.88) * 10.0).round() / 10.0;
-        let drop1 = ((median * 0.80) * 10.0).round() / 10.0;
-        let top_lbl = if p90 >= 10.0 {
-            format!("{:.0} div", p90.round())
+    let ex_per_div = rates.exalted_per_divine.max(1.0);
+    if market_div >= 0.45 {
+        let m_str = format_div_short(market_div);
+        let q_str = format_div_short(quick_div);
+        let p_str = format_div_short(patient_div);
+        let a_str = format_div_short(min_div);
+        let b_str = format_div_short(max_div);
+
+        let rec_text = if confidence == "baja" {
+            format!("{a_str}–{b_str} div")
         } else {
-            format!("{:.1} div", p90)
+            format!("{m_str} div")
         };
-        let rec_str = if rec >= 10.0 || (rec.fract()).abs() < 0.05 {
-            format!("{:.0} div", rec.round())
+        let quick_text = if confidence == "baja" {
+            format!("Venta rápida {q_str} div · Paciente {p_str} div (confianza baja)")
         } else {
-            format!("{:.1} div", rec)
+            format!("Venta rápida {q_str} div · Paciente {p_str} div")
         };
-        let copy_num = if rec >= 10.0 || (rec.fract()).abs() < 0.05 {
-            format!("{:.0}", rec.round())
+        let copy_num = if confidence == "baja" {
+            format_div_short(market_div)
         } else {
-            format!("{:.1}", rec)
+            m_str.clone()
         };
+        let top_lbl = format!("{b_str} div");
+
         Some(PriceEstimate {
-            headline: format!("≈ {rec_str}"),
-            recommended_text: rec_str,
-            quick_sell_text: format!(
-                "Venta rápida {:.1} · Si no se mueve en 1 día, baja a {:.1}",
-                quick, drop1
+            headline: format!("≈ {rec_text}"),
+            recommended_text: rec_text,
+            quick_sell_text: quick_text,
+            cluster_text: format!(
+                "Basado en {n} comp. entre {a_str} y {b_str} div; suelo {a_str} div"
             ),
-            cluster_text: format!("{:.1}–{:.1} div", p25, p75),
             comparables: n,
+            min_div,
+            max_div,
+            floor_div: min_div,
             confidence,
             copy_price_text: format!("~b/o {copy_num} divine"),
             why_not_more: explain_why_not_more(item, &top_lbl),
         })
     } else {
-        let rec_ex = (median * ex_per_div).round().max(1.0);
-        let quick_ex = (rec_ex * 0.88).round().max(1.0);
-        let drop_ex = (rec_ex * 0.80).round().max(1.0);
-        let p25_ex = (p25 * ex_per_div).round().max(1.0);
-        let p75_ex = (p75 * ex_per_div).round().max(1.0);
-        let top_lbl = format!("{:.0} ex", (p90 * ex_per_div).round().max(rec_ex + 5.0));
+        let rec_ex = (market_div * ex_per_div).round().max(1.0);
+        let quick_ex = (quick_div * ex_per_div).round().max(1.0);
+        let patient_ex = (patient_div * ex_per_div).round().max(1.0);
+        let min_ex = (min_div * ex_per_div).round().max(1.0);
+        let max_ex = (max_div * ex_per_div).round().max(1.0);
+
+        let rec_text = if confidence == "baja" {
+            format!("{min_ex:.0}–{max_ex:.0} ex")
+        } else {
+            format!("{rec_ex:.0} ex")
+        };
+        let quick_text = if confidence == "baja" {
+            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex (confianza baja)")
+        } else {
+            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex")
+        };
+        let top_lbl = format!("{max_ex:.0} ex");
+
         Some(PriceEstimate {
-            headline: format!("≈ {:.0} ex", rec_ex),
-            recommended_text: format!("{:.0} ex", rec_ex),
-            quick_sell_text: format!(
-                "Venta rápida {:.0} ex · Si no se mueve en 1 día, baja a {:.0} ex",
-                quick_ex, drop_ex
+            headline: format!("≈ {rec_text}"),
+            recommended_text: rec_text,
+            quick_sell_text: quick_text,
+            cluster_text: format!(
+                "Basado en {n} comp. entre {min_ex:.0} y {max_ex:.0} ex; suelo {min_ex:.0} ex"
             ),
-            cluster_text: format!("{:.0}–{:.0} ex", p25_ex, p75_ex),
             comparables: n,
+            min_div,
+            max_div,
+            floor_div: min_div,
             confidence,
             copy_price_text: format!("~b/o {:.0} exalted", rec_ex),
             why_not_more: explain_why_not_more(item, &top_lbl),
@@ -2645,29 +2930,27 @@ Item Level: 72
             price_currency: "div".into(),
             indexed_ago: "1h".into(),
             is_ange: true,
-            ilvl: Some(82),
-            quality: Some(20),
+            ilvl: Some(72),
+            quality: None,
             account: acct.into(),
-            item_title: "Abyssal Cuirass".into(),
-            item_base: "Glorious Plate".into(),
-            rarity: "Rare".into(),
-            corrupted: true,
-            rune_sockets: 3,
-            properties: vec!["Armour: 1736".into()],
-            rune_mods: vec![PreviewModLine {
-                tier: None,
-                text: "54% increased Armour".into(),
-            }],
+            item_title: "Nightscale — Wrapped Mitts".into(),
+            item_base: "Wrapped Mitts".into(),
+            rarity: "Unique".into(),
+            corrupted: false,
+            rune_sockets: 0,
+            properties: vec!["Energy Shield: 24".into()],
+            rune_mods: vec![],
             implicit_mods: vec![],
             explicit_mods: vec![PreviewModLine {
-                tier: Some("P1".into()),
-                text: "+246 to maximum Life".into(),
+                tier: None,
+                text: "+40 to maximum Mana".into(),
             }],
         };
         let listings = vec![mk_lst(1.0, "A"), mk_lst(1.5, "B"), mk_lst(2.0, "C")];
         let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
-        assert_eq!(est.recommended_text, "1.5 div");
+        assert_eq!(est.recommended_text, "1–2 div");
         assert_eq!(est.comparables, 3);
+        assert_eq!(est.confidence, "baja");
         assert!(est.why_not_more.contains("Por qué no vale"));
 
         // Verify PoE 2 object-format explicitMods & bracket markup cleaner
@@ -2968,5 +3251,156 @@ You take 5% of damage from Blocked Hits";
             parse_rate_limit_error("RATE_LIMIT:18:Rate limit Trade 2 (429). Espera 18s."),
             Some((18, "Rate limit Trade 2 (429). Espera 18s."))
         );
+    }
+
+    fn make_greatsword_listing(
+        price_div: f64,
+        indexed_ago: &str,
+        dps_dmg: &str,
+        aps: &str,
+        melee_lvl: u32,
+        as_pct: u32,
+    ) -> MarketListing {
+        MarketListing {
+            price_amount: price_div,
+            price_currency: "div".to_string(),
+            indexed_ago: indexed_ago.to_string(),
+            is_ange: true,
+            ilvl: Some(79),
+            quality: Some(20),
+            account: "Seller#1234".to_string(),
+            item_title: "Test Blade — Greatsword".to_string(),
+            item_base: "Greatsword".to_string(),
+            rarity: "Rare".to_string(),
+            corrupted: false,
+            rune_sockets: 0,
+            properties: vec![
+                format!("Physical Damage: {dps_dmg}"),
+                format!("Attacks per Second: {aps}"),
+            ],
+            rune_mods: vec![],
+            implicit_mods: vec![],
+            explicit_mods: vec![
+                PreviewModLine {
+                    tier: Some("P2".to_string()),
+                    text: format!("{as_pct}% increased Attack Speed"),
+                },
+                PreviewModLine {
+                    tier: Some("S1".to_string()),
+                    text: format!("+{melee_lvl} to Level of all Melee Skills"),
+                },
+                PreviewModLine {
+                    tier: Some("S3".to_string()),
+                    text: "Gain 10 Mana per enemy killed".to_string(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn test_greatsword_406_dps_outliers_discarded_and_floor_anchored() {
+        let clip = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Grim Slicer
+Greatsword
+--------
+Quality: +20%
+Physical Damage: 208-463
+Attacks per Second: 1.21
+--------
+Requires: Level 73, 274 Str, 98 Dex
+--------
+Item Level: 79
+--------
+21% increased Attack Speed
++4 to Level of all Melee Skills
+Gain 10 Mana per enemy killed";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed greatsword");
+        for m in &mut item.mods {
+            m.enabled = m.kind != ModKind::Pseudo;
+        }
+        assert!(item.phys_dps.unwrap() > 405.0 && item.phys_dps.unwrap() < 407.0);
+
+        let rates = CurrencyRates {
+            exalted_per_divine: 345.0,
+            chaos_per_divine: 20.0,
+        };
+
+        // Real market: 2, 3, 4, 5, 7 div + absurd outliers 80, 123, 150 div + 1 dead 5-day listing
+        let mut dead_listing = make_greatsword_listing(25.0, "5d", "208-463", "1.21", 4, 21);
+        dead_listing.indexed_ago = "5d".to_string();
+
+        let listings = vec![
+            make_greatsword_listing(2.0, "6h", "200-450", "1.21", 4, 20),
+            make_greatsword_listing(3.0, "2h", "206-460", "1.21", 4, 21),
+            make_greatsword_listing(4.0, "1h", "208-463", "1.21", 4, 21),
+            make_greatsword_listing(5.0, "3h", "210-465", "1.21", 4, 21),
+            make_greatsword_listing(7.0, "12h", "212-470", "1.21", 4, 22),
+            make_greatsword_listing(80.0, "4h", "208-463", "1.21", 4, 21),
+            make_greatsword_listing(123.0, "5h", "208-463", "1.21", 4, 21),
+            make_greatsword_listing(150.0, "8h", "208-463", "1.21", 4, 21),
+            dead_listing,
+        ];
+
+        let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
+        assert_eq!(est.comparables, 5, "outliers & dead listings must be discarded");
+        assert_eq!(est.confidence, "media");
+        assert!(est.min_div <= 2.1 && est.max_div <= 7.1);
+        assert!(
+            est.recommended_text == "4 div" || est.recommended_text == "4.5 div" || est.recommended_text == "5 div",
+            "expected ~4-5 div, got {}",
+            est.recommended_text
+        );
+        assert!(est.quick_sell_text.contains("Venta rápida"), "{}", est.quick_sell_text);
+        assert!(est.quick_sell_text.contains("Paciente 5 div") || est.quick_sell_text.contains("Paciente 7 div"), "{}", est.quick_sell_text);
+        assert!(est.cluster_text.contains("Basado en 5 comp."), "{}", est.cluster_text);
+    }
+
+    #[test]
+    fn test_estimate_low_confidence_under_5_comparables() {
+        let clip = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Grim Slicer
+Greatsword
+--------
+Quality: +20%
+Physical Damage: 208-463
+Attacks per Second: 1.21
+--------
+Item Level: 79
+--------
+21% increased Attack Speed
++4 to Level of all Melee Skills
+Gain 10 Mana per enemy killed";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed greatsword");
+        for m in &mut item.mods {
+            m.enabled = m.kind != ModKind::Pseudo;
+        }
+        let rates = CurrencyRates {
+            exalted_per_divine: 345.0,
+            chaos_per_divine: 20.0,
+        };
+
+        // Mandatory < 5 comparables case: 2, 3, 5, 7 div + outliers 80, 123, 150 div
+        let listings = vec![
+            make_greatsword_listing(2.0, "6h", "200-450", "1.21", 4, 20),
+            make_greatsword_listing(3.0, "2h", "206-460", "1.21", 4, 21),
+            make_greatsword_listing(5.0, "3h", "210-465", "1.21", 4, 21),
+            make_greatsword_listing(7.0, "12h", "212-470", "1.21", 4, 22),
+            make_greatsword_listing(80.0, "4h", "208-463", "1.21", 4, 21),
+            make_greatsword_listing(123.0, "5h", "208-463", "1.21", 4, 21),
+            make_greatsword_listing(150.0, "8h", "208-463", "1.21", 4, 21),
+        ];
+
+        let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
+        assert_eq!(est.comparables, 4);
+        assert_eq!(est.confidence, "baja");
+        assert_eq!(est.recommended_text, "2–7 div");
+        assert!(est.quick_sell_text.contains("confianza baja"));
+        assert!(est.quick_sell_text.contains("Paciente 7 div"));
     }
 }

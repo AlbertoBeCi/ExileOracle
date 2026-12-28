@@ -1291,12 +1291,9 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.cyan_bright));
                 draw_text(
                     hdc,
-                    &format!(
-                        "{} comp. · Clúster {} · {}",
-                        est.comparables, est.cluster_text, est.confidence
-                    ),
-                    (est_r.0 + 126, est_r.1 + 20, est_r.2 - 8, est_r.1 + 40),
-                    DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                    &format!("{} · Confianza {}", est.cluster_text, est.confidence),
+                    (est_r.0 + 115, est_r.1 + 18, est_r.2 - 8, est_r.1 + 46),
+                    DT_RIGHT.0 | DT_WORDBREAK.0,
                 );
 
                 SetTextColor(hdc, rgb(p.text_soft));
