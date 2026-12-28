@@ -387,8 +387,8 @@ unsafe fn reposition_and_show(hwnd: HWND) {
         } else {
             (88 + visible_rows * 26 + 14).min(screen_h - 40)
         };
-        let x = (screen_w - ov_w - 22).max(0);
-        let y = 84;
+        let x = ((screen_w - ov_w) / 2).max(0);
+        let y = ((screen_h - total_h) / 2).max(0);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -861,8 +861,8 @@ unsafe fn paint_stash_overlay(
     } else {
         full_h
     };
-    let ox = if fullscreen { (full_w - w - 22).max(0) } else { 0 };
-    let oy = if fullscreen { 84 } else { 0 };
+    let ox = if fullscreen { ((full_w - w) / 2).max(0) } else { 0 };
+    let oy = if fullscreen { ((full_h - h) / 2).max(0) } else { 0 };
 
     let font_title = CreateFontW(
         15,
