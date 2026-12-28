@@ -385,6 +385,28 @@ pub fn is_tablet_or_trial_item(e: &RawStashEntry) -> bool {
     check(&e.base_type) || check(&e.type_line) || check(&e.name)
 }
 
+/// Ignores regular Skill Gems, Meta/Spirit Gems, Uncut Gems, and non-Lineage Support Gems,
+/// keeping ONLY Lineage Support Gems (`category == "LineageSupportGems"` in `PriceDb`).
+pub fn is_non_lineage_gem(e: &RawStashEntry, db: &PriceDb) -> bool {
+    let is_uncut = |s: &str| {
+        let low = s.trim().to_lowercase();
+        low.starts_with("uncut skill gem")
+            || low.starts_with("uncut support gem")
+            || low.starts_with("uncut spirit gem")
+    };
+    let is_gem = e.rarity.eq_ignore_ascii_case("gem")
+        || is_uncut(&e.base_type)
+        || is_uncut(&e.type_line)
+        || is_uncut(&e.name);
+    if !is_gem {
+        return false;
+    }
+    match lookup_price(db, e) {
+        Some(p) => !p.category.eq_ignore_ascii_case("LineageSupportGems"),
+        None => true,
+    }
+}
+
 /// Values raw Trade 2 entries filtered by `tab_filter` (empty = all tabs) while skipping
 /// any stash tab whose name appears in the comma-separated `excluded_tabs_csv` list.
 pub fn value_entries_with_exclusions(
@@ -412,7 +434,7 @@ pub fn value_entries_with_exclusions(
         if !seen_ids.insert(e.listing_id.as_str()) {
             continue;
         }
-        if is_tablet_or_trial_item(e) {
+        if is_tablet_or_trial_item(e) || is_non_lineage_gem(e, db) {
             continue;
         }
         if !excluded.is_empty() {
@@ -849,24 +871,25 @@ where
         Ok(())
     };
 
-    // Fast path: <= 50 items total across all public tabs
-    fetch_unique(
-        &first.id,
-        first.result,
-        "pestañas",
-        &mut seen_ids,
-        &mut entries,
-        &mut on_progress,
-    )?;
-
+    // Fast path: <= 100 items total across all public tabs -> fetch first page directly.
+    // When > 100 items, skip the uncategorized Pass-1 fetch so we don't waste API fetch calls
+    // on regular Skill/Meta/Uncut gems or Tablets before segmenting by filtered categories.
     let mut truncated = false;
-    if total_all > seen_ids.len() {
-        if first_wait > 0 {
-            thread::sleep(Duration::from_secs(first_wait.min(10)));
-        } else {
-            thread::sleep(Duration::from_millis(900));
-        }
-        if total_all <= 100 {
+    if total_all <= 100 {
+        fetch_unique(
+            &first.id,
+            first.result,
+            "pestañas",
+            &mut seen_ids,
+            &mut entries,
+            &mut on_progress,
+        )?;
+        if total_all > seen_ids.len() {
+            if first_wait > 0 {
+                thread::sleep(Duration::from_secs(first_wait.min(10)));
+            } else {
+                thread::sleep(Duration::from_millis(900));
+            }
             let (oldest, _) = post_search_filtered(
                 &client,
                 league,
@@ -885,99 +908,106 @@ where
                 &mut on_progress,
             )?;
             truncated = total_all > seen_ids.len();
+        }
+    } else {
+        if first_wait > 0 {
+            thread::sleep(Duration::from_secs(first_wait.min(10)));
         } else {
-            // Segment by Trade 2 category so we safely cover hundreds of public items
-            const CATS: &[(&str, &str)] = &[
-                ("currency", "Divisas"),
-                ("gem", "Gemas"),
-                ("accessory", "Accesorios"),
-                ("armour", "Armaduras"),
-                ("weapon", "Armas"),
-                ("jewel", "Joyas"),
-                ("flask", "Frascos"),
-                ("map", "Mapas/Tablets"),
-            ];
-            for &(cat_id, cat_label) in CATS {
-                if seen_ids.len() >= total_all {
-                    break;
+            thread::sleep(Duration::from_millis(900));
+        }
+        // Segment by Trade 2 category so we safely cover hundreds of public items.
+        // For Gems we query ONLY `gem.supportgem` (Support Gems / Lineage) so regular
+        // Skill Gems, Meta/Spirit Gems, and Uncut Gems never saturate the Trade 2 API.
+        const CATS: &[(&str, &str)] = &[
+            ("currency", "Divisas"),
+            ("gem.supportgem", "Support Lineage"),
+            ("accessory", "Accesorios"),
+            ("armour", "Armaduras"),
+            ("weapon", "Armas"),
+            ("jewel", "Joyas"),
+            ("flask", "Frascos"),
+            ("map", "Mapas/Tablets"),
+        ];
+        for &(cat_id, cat_label) in CATS {
+            if seen_ids.len() >= total_all {
+                break;
+            }
+            on_progress(format!(
+                "Públicas · tipo {cat_label} ({} / {total_all})…",
+                seen_ids.len()
+            ));
+            let mut search_attempt = 0u8;
+            let (resp_desc, wait_d) = loop {
+                match post_search_filtered(
+                    &client,
+                    league,
+                    acct,
+                    "desc",
+                    search_status,
+                    Some("any"),
+                    Some(cat_id),
+                ) {
+                    Ok(ok) => break ok,
+                    Err(e) if e.contains("429") && search_attempt < 2 => {
+                        search_attempt += 1;
+                        let pause = 14 * search_attempt as u64;
+                        on_progress(format!(
+                            "Rate limit Trade 2 — esperando {pause}s ({cat_label})…"
+                        ));
+                        thread::sleep(Duration::from_secs(pause));
+                    }
+                    Err(_) => {
+                        break (
+                            SearchResponse {
+                                id: String::new(),
+                                result: Vec::new(),
+                                total: 0,
+                            },
+                            0,
+                        )
+                    }
                 }
-                on_progress(format!(
-                    "Públicas · tipo {cat_label} ({} / {total_all})…",
-                    seen_ids.len()
-                ));
-                let mut search_attempt = 0u8;
-                let (resp_desc, wait_d) = loop {
-                    match post_search_filtered(
+            };
+            if !resp_desc.result.is_empty() {
+                let cat_total = resp_desc.total;
+                fetch_unique(
+                    &resp_desc.id,
+                    resp_desc.result,
+                    cat_label,
+                    &mut seen_ids,
+                    &mut entries,
+                    &mut on_progress,
+                )?;
+                if cat_total > 50 {
+                    let pause = if wait_d > 0 { wait_d.min(12) } else { 2 };
+                    thread::sleep(Duration::from_secs(pause));
+                    if let Ok((resp_asc, _)) = post_search_filtered(
                         &client,
                         league,
                         acct,
-                        "desc",
+                        "asc",
                         search_status,
                         Some("any"),
                         Some(cat_id),
                     ) {
-                        Ok(ok) => break ok,
-                        Err(e) if e.contains("429") && search_attempt < 2 => {
-                            search_attempt += 1;
-                            let pause = 14 * search_attempt as u64;
-                            on_progress(format!(
-                                "Rate limit Trade 2 — esperando {pause}s ({cat_label})…"
-                            ));
-                            thread::sleep(Duration::from_secs(pause));
-                        }
-                        Err(_) => {
-                            break (
-                                SearchResponse {
-                                    id: String::new(),
-                                    result: Vec::new(),
-                                    total: 0,
-                                },
-                                0,
-                            )
-                        }
+                        fetch_unique(
+                            &resp_asc.id,
+                            resp_asc.result,
+                            cat_label,
+                            &mut seen_ids,
+                            &mut entries,
+                            &mut on_progress,
+                        )?;
                     }
-                };
-                if !resp_desc.result.is_empty() {
-                    let cat_total = resp_desc.total;
-                    fetch_unique(
-                        &resp_desc.id,
-                        resp_desc.result,
-                        cat_label,
-                        &mut seen_ids,
-                        &mut entries,
-                        &mut on_progress,
-                    )?;
-                    if cat_total > 50 {
-                        let pause = if wait_d > 0 { wait_d.min(12) } else { 2 };
-                        thread::sleep(Duration::from_secs(pause));
-                        if let Ok((resp_asc, _)) = post_search_filtered(
-                            &client,
-                            league,
-                            acct,
-                            "asc",
-                            search_status,
-                            Some("any"),
-                            Some(cat_id),
-                        ) {
-                            fetch_unique(
-                                &resp_asc.id,
-                                resp_asc.result,
-                                cat_label,
-                                &mut seen_ids,
-                                &mut entries,
-                                &mut on_progress,
-                            )?;
-                        }
-                    }
-                }
-                if wait_d > 0 {
-                    thread::sleep(Duration::from_secs(wait_d.min(12)));
-                } else {
-                    thread::sleep(Duration::from_millis(1600));
                 }
             }
-            truncated = total_all > seen_ids.len();
+            if wait_d > 0 {
+                thread::sleep(Duration::from_secs(wait_d.min(12)));
+            } else {
+                thread::sleep(Duration::from_millis(1600));
+            }
         }
+        truncated = total_all > seen_ids.len();
     }
 
     Ok(value_entries_with_exclusions(
@@ -1444,5 +1474,103 @@ mod tests {
         assert_eq!(val.items.len(), 1);
         assert_eq!(val.items[0].name, "Breachstone");
         assert!((val.total_div - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_skill_gems_tab_keeps_only_lineage_support_gems() {
+        let db = PriceDb::from_cache(PriceCache {
+            league: "Conquerors of Wraeclast".into(),
+            updated_at_unix: 0,
+            updated_at_iso: "2026-01-01T00:00:00Z".into(),
+            rates: CurrencyRates {
+                exalted_per_divine: 150.0,
+                chaos_per_divine: 25.0,
+            },
+            items: vec![],
+            stash_items: vec![
+                PriceItem {
+                    id: "ataluis-bloodletting".into(),
+                    name: "Atalui's Bloodletting".into(),
+                    category: "LineageSupportGems".into(),
+                    divine_value: 4.5,
+                    chaos_value: 112.5,
+                    exalted_value: 675.0,
+                    volume_primary_value: 200.0,
+                },
+                PriceItem {
+                    id: "uncut-skill-gem-19".into(),
+                    name: "Uncut Skill Gem".into(),
+                    category: "UncutGems".into(),
+                    divine_value: 0.05,
+                    chaos_value: 1.25,
+                    exalted_value: 7.5,
+                    volume_primary_value: 500.0,
+                },
+            ],
+        });
+        let raw = vec![
+            RawStashEntry {
+                listing_id: "g1".into(),
+                display_name: "Atalui's Bloodletting".into(),
+                name: "".into(),
+                type_line: "Atalui's Bloodletting".into(),
+                base_type: "Atalui's Bloodletting".into(),
+                rarity: "Gem".into(),
+                stack_size: 1,
+                stash_name: "Skill Gems".into(),
+                x: 0,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "g2".into(),
+                display_name: "Lightning Arrow".into(),
+                name: "".into(),
+                type_line: "Lightning Arrow".into(),
+                base_type: "Lightning Arrow".into(),
+                rarity: "Gem".into(),
+                stack_size: 1,
+                stash_name: "Skill Gems".into(),
+                x: 1,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "g3".into(),
+                display_name: "Martial Tempo".into(),
+                name: "".into(),
+                type_line: "Martial Tempo".into(),
+                base_type: "Martial Tempo".into(),
+                rarity: "Gem".into(),
+                stack_size: 1,
+                stash_name: "Skill Gems".into(),
+                x: 2,
+                y: 0,
+            },
+            RawStashEntry {
+                listing_id: "g4".into(),
+                display_name: "Uncut Skill Gem (Level 19)".into(),
+                name: "".into(),
+                type_line: "Uncut Skill Gem".into(),
+                base_type: "Uncut Skill Gem".into(),
+                rarity: "Currency".into(),
+                stack_size: 3,
+                stash_name: "Skill Gems".into(),
+                x: 3,
+                y: 0,
+            },
+        ];
+
+        let val = value_entries_with_exclusions(
+            &raw,
+            "Test#1234",
+            "",
+            "uniques, únicos, unique",
+            "Conquerors of Wraeclast",
+            4,
+            false,
+            &db,
+        );
+        assert_eq!(val.items.len(), 1);
+        assert_eq!(val.items[0].name, "Atalui's Bloodletting");
+        assert!((val.total_div - 4.5).abs() < 1e-6);
     }
 }
