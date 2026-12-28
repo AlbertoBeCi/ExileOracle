@@ -262,6 +262,9 @@ struct FetchItem {
 #[derive(Debug, Deserialize)]
 struct FetchListing {
     stash: Option<FetchStash>,
+    /// Present (gold buyout tax) exclusively on PoE 2 Ange / Merchant Tab (Instant Buyout) listings.
+    #[serde(default)]
+    fee: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -555,6 +558,49 @@ fn post_search(
     post_search_filtered(client, league, account_name, order, Some("unpriced"), None)
 }
 
+fn is_ange_merchant_listing(listing: &FetchListing) -> bool {
+    listing.fee.is_some()
+}
+
+fn parse_fetch_entries(parsed: FetchResponse) -> Vec<RawStashEntry> {
+    let mut out = Vec::new();
+    for entry in parsed.result {
+        if entry.gone == Some(true) {
+            continue;
+        }
+        let (Some(item), Some(listing)) = (entry.item, entry.listing) else {
+            continue;
+        };
+        // Always exclude Ange / Merchant Tab (Instant Buyout) listings regardless of tab name
+        if is_ange_merchant_listing(&listing) {
+            continue;
+        }
+        let Some(stash) = listing.stash else {
+            continue;
+        };
+        let display_name = if !item.name.trim().is_empty() {
+            item.name.trim().to_string()
+        } else if !item.type_line.trim().is_empty() {
+            item.type_line.trim().to_string()
+        } else {
+            item.base_type.trim().to_string()
+        };
+        out.push(RawStashEntry {
+            listing_id: entry.id,
+            display_name,
+            name: item.name,
+            type_line: item.type_line,
+            base_type: item.base_type,
+            rarity: item.rarity,
+            stack_size: item.stack_size.unwrap_or(1).max(1),
+            stash_name: stash.name,
+            x: stash.x,
+            y: stash.y,
+        });
+    }
+    out
+}
+
 fn fetch_batch(
     client: &Client,
     query_id: &str,
@@ -586,38 +632,7 @@ fn fetch_batch(
         .json()
         .map_err(|e| format!("Respuesta inválida de Trade 2 (fetch): {e}"))?;
 
-    let mut out = Vec::new();
-    for entry in parsed.result {
-        if entry.gone == Some(true) {
-            continue;
-        }
-        let (Some(item), Some(listing)) = (entry.item, entry.listing) else {
-            continue;
-        };
-        let Some(stash) = listing.stash else {
-            continue;
-        };
-        let display_name = if !item.name.trim().is_empty() {
-            item.name.trim().to_string()
-        } else if !item.type_line.trim().is_empty() {
-            item.type_line.trim().to_string()
-        } else {
-            item.base_type.trim().to_string()
-        };
-        out.push(RawStashEntry {
-            listing_id: entry.id,
-            display_name,
-            name: item.name,
-            type_line: item.type_line,
-            base_type: item.base_type,
-            rarity: item.rarity,
-            stack_size: item.stack_size.unwrap_or(1).max(1),
-            stash_name: stash.name,
-            x: stash.x,
-            y: stash.y,
-        });
-    }
-    Ok((out, wait))
+    Ok((parse_fetch_entries(parsed), wait))
 }
 
 /// Queries public unpriced listings for `account_name` in `league` and values items in `tab_name`.
@@ -1224,5 +1239,34 @@ mod tests {
         assert_eq!(val.items.len(), 1);
         assert_eq!(val.items[0].stash_name, "Venta");
         assert!((val.total_ex - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_fetch_listing_skips_ange_merchant_fee() {
+        let json = r#"{
+            "result": [
+                {
+                    "id": "ange_1",
+                    "item": { "name": "Nightscale", "typeLine": "Wrapped Mitts", "baseType": "Wrapped Mitts", "rarity": "Unique" },
+                    "listing": { "fee": 1356, "method": "psapi", "stash": { "name": "4", "x": 0, "y": 0 } }
+                },
+                {
+                    "id": "ange_zero",
+                    "item": { "name": "Visage of Ayah", "typeLine": "Mask", "baseType": "Mask", "rarity": "Unique" },
+                    "listing": { "fee": 0, "method": "psapi", "stash": { "name": "5", "x": 1, "y": 0 } }
+                },
+                {
+                    "id": "regular_1",
+                    "item": { "name": "", "typeLine": "Exalted Orb", "baseType": "Exalted Orb", "rarity": "Currency", "stackSize": 3 },
+                    "listing": { "method": "psapi", "whisper": "@player hi", "stash": { "name": "Venta", "x": 2, "y": 1 } }
+                }
+            ]
+        }"#;
+        let parsed: FetchResponse = serde_json::from_str(json).expect("valid fetch json");
+        let entries = parse_fetch_entries(parsed);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].listing_id, "regular_1");
+        assert_eq!(entries[0].stash_name, "Venta");
+        assert_eq!(entries[0].stack_size, 3);
     }
 }
