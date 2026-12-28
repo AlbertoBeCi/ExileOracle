@@ -626,13 +626,18 @@ pub fn show_price_check_popup(
         .and_then(|g| g.as_ref().map(|s| s.opts))
         .unwrap_or_default();
 
+    let initial_preset = if item.rarity == ItemRarity::Unique {
+        SearchPreset::ExactMatch
+    } else {
+        SearchPreset::QuickPrice
+    };
     let state = PopupState {
         item: Some(item),
         local_price,
         league,
         rates,
         opts: prev_opts,
-        active_preset: SearchPreset::QuickPrice,
+        active_preset: initial_preset,
         open_dd: OpenDropdown::None,
         search: if auto_search_trade2 {
             SearchStatus::Loading

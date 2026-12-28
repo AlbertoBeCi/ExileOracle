@@ -391,7 +391,13 @@ impl ParsedItem {
         let factor = match preset {
             SearchPreset::ExactMatch => 1.0,
             SearchPreset::Broad10 => 0.90,
-            SearchPreset::QuickPrice => 0.90,
+            SearchPreset::QuickPrice => {
+                if self.rarity == ItemRarity::Unique {
+                    1.0
+                } else {
+                    0.90
+                }
+            }
         };
         for m in &mut self.mods {
             if let Some(v) = m.value {
@@ -1073,9 +1079,10 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 continue;
             }
             let val = extract_mod_value(&clean_text);
+            let default_factor = if rarity == ItemRarity::Unique { 1.0 } else { 0.90 };
             let min_filter = val.map(|v| {
                 if v > 0.0 {
-                    (v * 0.90).floor().max(1.0)
+                    (v * default_factor).floor().max(1.0)
                 } else {
                     v
                 }
@@ -1187,10 +1194,11 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         None
     };
 
-    let min_armour = armour.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
-    let min_evasion = evasion.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
-    let min_es = energy_shield.map(|v| ((v as f64) * 0.90).floor().max(1.0) as u32);
-    let min_dps = total_dps.map(|v| (v * 0.90).floor().max(1.0));
+    let def_factor = if rarity == ItemRarity::Unique { 1.0 } else { 0.90 };
+    let min_armour = armour.map(|v| ((v as f64) * def_factor).floor().max(1.0) as u32);
+    let min_evasion = evasion.map(|v| ((v as f64) * def_factor).floor().max(1.0) as u32);
+    let min_es = energy_shield.map(|v| ((v as f64) * def_factor).floor().max(1.0) as u32);
+    let min_dps = total_dps.map(|v| (v * def_factor).floor().max(1.0));
 
     let (open_prefixes, open_suffixes) = if !unidentified
         && matches!(rarity, ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare)
@@ -2447,6 +2455,7 @@ Item Level: 72
 --------
 +40 to maximum Mana";
         let mut item = parse_poe2_clipboard(sample).expect("parsed unique");
+        assert_eq!(item.mods[0].min_filter, Some(40.0));
         item.filter_corrupted = CorruptedFilter::Yes;
         let opts = SearchOptions {
             currency: CurrencyFilter::Divine,
