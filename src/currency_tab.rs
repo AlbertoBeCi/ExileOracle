@@ -28,8 +28,8 @@ pub struct CurrencySlot {
 
 const SLOT_W: f32 = 0.049;
 const SLOT_H: f32 = 0.049;
-const NUM_W: f32 = 0.036;
-const NUM_H: f32 = 0.022;
+const NUM_W: f32 = 0.044;
+const NUM_H: f32 = 0.030;
 
 /// Exact 37 fixed PoE 2 Currency Stash Tab slots (verified pixel-by-pixel against 21:9 screenshot).
 pub const CURRENCY_SLOTS: &[CurrencySlot] = &[
@@ -151,6 +151,24 @@ const REF_H: f32 = 827.0;
 const CROP_REF_W: usize = 34; // (0.042 * 827).floor()
 const CROP_REF_H: usize = 20; // (0.025 * 827).floor()
 
+const REF_H_HI: f32 = 1080.0;
+const CROP_HI_W: usize = 56;
+const CROP_HI_H: usize = 36;
+
+/// Crisp native 1080p Fontin stack digits 0..=9 (used for 1080p, 1440p, and 4K with box-area downsampling).
+const DIGIT_TEMPLATES_1080: &[(u8, usize, usize, &[u8])] = &[
+    (b'0', 8, 9, &[0,241,255,221,255,255,74,0,180,255,0,0,5,255,255,0,255,155,0,0,0,190,255,5,255,107,0,0,0,90,255,88,255,87,0,0,0,0,255,96,255,174,0,180,0,47,255,56,255,254,0,0,0,166,255,0,246,255,51,0,0,255,179,0,0,255,255,255,255,175,0,0]),
+    (b'1', 4, 9, &[92,255,255,255,61,58,255,255,0,0,255,255,0,0,255,242,0,0,255,238,0,0,255,239,0,0,255,250,0,0,255,255,0,0,255,255]),
+    (b'2', 6, 9, &[255,238,239,255,243,0,255,0,0,234,255,0,0,0,0,203,255,0,0,0,0,255,255,0,0,0,57,255,67,0,0,0,255,163,0,0,0,249,228,0,0,0,245,143,0,0,0,0,255,255,255,255,255,134]),
+    (b'3', 6, 10, &[255,227,221,255,144,0,243,0,0,255,255,0,0,0,0,255,249,0,0,0,255,255,0,0,0,101,255,255,157,0,0,0,0,255,255,12,0,0,0,192,255,94,0,0,0,238,255,16,0,0,41,255,222,0,195,252,255,192,0,0]),
+    (b'4', 7, 10, &[0,0,0,255,255,0,0,0,0,209,255,255,0,0,0,56,255,190,255,0,0,0,255,80,218,255,0,0,87,255,0,203,255,0,0,255,112,0,210,255,0,0,255,255,255,255,255,255,198,210,184,207,255,255,174,0,0,0,0,207,255,0,0,0,0,0,198,255,0,0]),
+    (b'5', 6, 10, &[255,255,255,255,255,0,255,0,0,0,0,0,255,0,0,0,0,41,255,255,255,114,0,0,0,0,150,255,208,0,0,0,0,255,255,0,0,0,0,158,255,96,0,0,0,234,255,0,0,0,49,255,188,0,98,224,255,188,0,0]),
+    (b'6', 7, 9, &[0,255,184,0,0,0,0,180,255,0,0,0,0,0,255,255,75,198,205,129,0,255,255,107,78,241,255,138,255,255,0,0,0,255,255,255,255,0,32,0,255,255,243,255,0,0,0,255,241,91,255,167,0,0,255,75,0,227,255,240,255,172,0]),
+    (b'7', 6, 10, &[255,255,255,255,255,37,0,63,95,169,255,0,0,0,0,255,117,0,15,0,85,255,0,0,0,0,242,208,0,0,0,0,255,0,0,0,0,219,237,0,0,0,0,255,72,0,0,0,136,255,0,0,0,0,255,133,0,0,0,0]),
+    (b'8', 8, 9, &[0,255,253,0,0,80,255,0,0,233,255,65,0,148,228,0,0,0,255,255,212,227,0,0,0,0,107,255,255,232,0,0,0,41,255,31,226,255,255,0,0,255,148,0,0,235,255,142,0,255,97,0,0,0,255,176,0,255,202,0,0,141,255,10,0,40,255,255,255,255,106,0]),
+    (b'9', 7, 10, &[0,255,209,236,255,190,0,192,255,0,0,211,255,16,255,177,0,0,35,255,196,255,204,0,0,0,255,222,255,255,0,0,0,255,255,147,255,255,208,190,255,230,0,62,197,139,0,255,159,0,0,0,0,146,255,0,0,0,0,0,255,249,0,231,225,220,255,255,0,0]),
+];
+
 /// Normalized neutral-white bitmap templates (0..=255) for PoE 2's Fontin stack digits 0..=9,
 /// sampled at reference height H=827. Every live capture is bilinear-resampled to (34x20) first,
 /// making matching scale-invariant across 1080p, 1440p, 4K, and 21:9 ultrawide.
@@ -245,8 +263,168 @@ fn ncc_digit(map: &[f32; CROP_REF_W * CROP_REF_H], x: usize, y: usize, tw: usize
     dot / (tv * mv).sqrt()
 }
 
+fn sample_whiteness_map_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> [f32; CROP_HI_W * CROP_HI_H] {
+    let mut out = [0.0f32; CROP_HI_W * CROP_HI_H];
+    let hf = h as f32;
+    let scale = hf / REF_H_HI;
+    let base_x = (nx * hf).floor();
+    let base_y = (ny * hf).floor();
+    let exact_1to1 = (hf - REF_H_HI).abs() < 4.0;
+    let use_box = hf > REF_H_HI * 1.05;
+
+    for ry in 0..CROP_HI_H {
+        for rx in 0..CROP_HI_W {
+            let (r, g, b) = if exact_1to1 {
+                let (r0, g0, b0) = px_rgb(
+                    bgra,
+                    w,
+                    h,
+                    base_x as i32 + rx as i32,
+                    base_y as i32 + ry as i32,
+                );
+                (r0 as f32, g0 as f32, b0 as f32)
+            } else if use_box {
+                let iy0 = (base_y + ry as f32 * scale).floor() as i32;
+                let iy1 = (base_y + (ry + 1) as f32 * scale).round().max(iy0 as f32 + 1.0) as i32;
+                let ix0 = (base_x + rx as f32 * scale).floor() as i32;
+                let ix1 = (base_x + (rx + 1) as f32 * scale).round().max(ix0 as f32 + 1.0) as i32;
+                let (mut sr, mut sg, mut sb, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for y in iy0..iy1 {
+                    for x in ix0..ix1 {
+                        let (r0, g0, b0) = px_rgb(bgra, w, h, x, y);
+                        sr += r0 as f32;
+                        sg += g0 as f32;
+                        sb += b0 as f32;
+                        cnt += 1.0;
+                    }
+                }
+                if cnt > 0.0 {
+                    (sr / cnt, sg / cnt, sb / cnt)
+                } else {
+                    (0.0, 0.0, 0.0)
+                }
+            } else {
+                let sy = base_y + (ry as f32) * scale;
+                let sx = base_x + (rx as f32) * scale;
+                let yi = sy.floor() as i32;
+                let xi = sx.floor() as i32;
+                let fy = sy - yi as f32;
+                let fx = sx - xi as f32;
+                let (r00, g00, b00) = px_rgb(bgra, w, h, xi, yi);
+                let (r10, g10, b10) = px_rgb(bgra, w, h, xi + 1, yi);
+                let (r01, g01, b01) = px_rgb(bgra, w, h, xi, yi + 1);
+                let (r11, g11, b11) = px_rgb(bgra, w, h, xi + 1, yi + 1);
+                let lerp = |a: u8, b: u8, c: u8, d: u8| -> f32 {
+                    let top = a as f32 + (b as f32 - a as f32) * fx;
+                    let bot = c as f32 + (d as f32 - c as f32) * fx;
+                    top + (bot - top) * fy
+                };
+                (lerp(r00, r10, r01, r11), lerp(g00, g10, g01, g11), lerp(b00, b10, b01, b11))
+            };
+            let lum = (r + g + b) / 3.0;
+            let sp = r.max(g).max(b) - r.min(g).min(b);
+            out[ry * CROP_HI_W + rx] = ((lum - 105.0 - sp * 0.55) / 115.0).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+fn ncc_digit_hi(map: &[f32; CROP_HI_W * CROP_HI_H], x: usize, y: usize, tw: usize, th: usize, tpl: &[u8]) -> f32 {
+    let n = tw * th;
+    let mut t_mean = 0.0f32;
+    let mut m_mean = 0.0f32;
+    let mut m_max = 0.0f32;
+    for dy in 0..th {
+        for dx in 0..tw {
+            let tv = tpl[dy * tw + dx] as f32 / 255.0;
+            let mv = map[(y + dy) * CROP_HI_W + (x + dx)];
+            t_mean += tv;
+            m_mean += mv;
+            if mv > m_max {
+                m_max = mv;
+            }
+        }
+    }
+    if m_max < 0.45 {
+        return -1.0;
+    }
+    t_mean /= n as f32;
+    m_mean /= n as f32;
+    let mut dot = 0.0f32;
+    let mut tv = 0.0f32;
+    let mut mv = 0.0f32;
+    for dy in 0..th {
+        for dx in 0..tw {
+            let dt = (tpl[dy * tw + dx] as f32 / 255.0) - t_mean;
+            let dm = map[(y + dy) * CROP_HI_W + (x + dx)] - m_mean;
+            dot += dt * dm;
+            tv += dt * dt;
+            mv += dm * dm;
+        }
+    }
+    if mv < 0.08 * (n as f32) || tv < 1e-4 {
+        return -1.0;
+    }
+    dot / (tv * mv).sqrt()
+}
+
+fn read_stack_count_ncc_hi(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Option<u32> {
+    let map = sample_whiteness_map_hi(bgra, w, h, nx, ny);
+    let mut cands: Vec<(f32, f32, usize, usize, usize, u8)> = Vec::new();
+    for y in 2..(CROP_HI_H - 8) {
+        for x in 0..(CROP_HI_W - 4) {
+            for &(ch, tw, th, tpl) in DIGIT_TEMPLATES_1080 {
+                if y + th > CROP_HI_H || x + tw > CROP_HI_W {
+                    continue;
+                }
+                let sc = ncc_digit_hi(&map, x, y, tw, th, tpl);
+                if sc >= 0.56 {
+                    let eff = sc - if ch == b'1' { 0.04 } else { 0.0 };
+                    cands.push((eff, sc, x, x + tw, y, ch));
+                }
+            }
+        }
+    }
+    cands.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut picked: Vec<(f32, usize, usize, usize, u8)> = Vec::new();
+    for &(_eff, sc, x0, x1, y, ch) in &cands {
+        if picked.iter().any(|&(_, px0, px1, _, _)| x1.min(px1).saturating_sub(x0.max(px0)) >= 2) {
+            continue;
+        }
+        if let Some(&(_, _, _, py, _)) = picked.first() {
+            if y.abs_diff(py) > 3 {
+                continue;
+            }
+        }
+        picked.push((sc, x0, x1, y, ch));
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    picked.sort_by_key(|a| a.1);
+
+    let mut s = String::with_capacity(4);
+    s.push(picked[0].4 as char);
+    let mut prev_x1 = picked[0].2;
+    for &(sc, x0, x1, _, ch) in &picked[1..] {
+        let gap = x0 as i32 - prev_x1 as i32;
+        let min_sc = if s.len() >= 3 { 0.72 } else { 0.60 };
+        if gap <= 5 && (sc >= min_sc || (s.len() < 3 && gap <= 3)) {
+            s.push(ch as char);
+            prev_x1 = x1;
+        } else {
+            break;
+        }
+    }
+    parse_stack_count(&s)
+}
+
 /// Reads an exact integer stack count (1..=5000) directly from PoE 2's Fontin digits.
 fn read_stack_count_ncc(bgra: &[u8], w: u32, h: u32, nx: f32, ny: f32) -> Option<u32> {
+    if h >= 950 {
+        return read_stack_count_ncc_hi(bgra, w, h, nx, ny);
+    }
     let map = sample_whiteness_map(bgra, w, h, nx, ny);
     let mut cands: Vec<(f32, f32, f32, usize, u8)> = Vec::new();
     for y in 4..15 {
@@ -512,6 +690,84 @@ mod tests {
         assert_eq!(parse_stack_count("S4S"), Some(545));
         assert_eq!(parse_stack_count("I"), Some(1));
         assert_eq!(parse_stack_count("abc"), None);
+    }
+
+    #[test]
+    fn test_real_currency_tab_screenshot_1080p() {
+        let p = Path::new(r"C:\Users\Muro\.gemini\antigravity\brain\ffc7b781-33c1-422e-bfc5-e33a69c7c916\.user_uploaded\media_1798418237307_9943e5bc.jpg");
+        if !p.exists() {
+            return;
+        }
+        let cache = app_dir().join("target/release/prices_cache.json");
+        if !cache.exists() {
+            return;
+        }
+        let db = PriceDb::load_from_file(&cache).unwrap();
+
+        // Decode cropped 663x824 image and place at native 1080p offset (top pad 9px)
+        ocr::init_winrt();
+        let abs = std::fs::canonicalize(p).unwrap();
+        let clean = abs.to_string_lossy().strip_prefix(r"\\?\").unwrap_or(&abs.to_string_lossy()).to_string();
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(clean)).unwrap().get().unwrap();
+        let stream = file.OpenAsync(FileAccessMode::Read).unwrap().get().unwrap();
+        let decoder = BitmapDecoder::CreateAsync(&stream).unwrap().get().unwrap();
+        let iw = decoder.PixelWidth().unwrap();
+        let ih = decoder.PixelHeight().unwrap();
+        let raw = decoder
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                &BitmapTransform::new().unwrap(),
+                windows::Graphics::Imaging::ExifOrientationMode::IgnoreExifOrientation,
+                windows::Graphics::Imaging::ColorManagementMode::DoNotColorManage,
+            )
+            .unwrap()
+            .get()
+            .unwrap()
+            .DetachPixelData()
+            .unwrap();
+        let src = raw.as_slice();
+        let (cw, ch) = (1920u32, 1080u32);
+        let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+        for y in 0..ih {
+            let dy = y + 9;
+            if dy >= ch {
+                break;
+            }
+            for x in 0..iw.min(cw) {
+                let si = ((y * iw + x) * 4) as usize;
+                let di = ((dy * cw + x) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+        let val = analyze_currency_tab_bgra(&canvas, cw, ch, &db).expect("analyze 1080p failed");
+        let find = |nm: &str| val.items.iter().find(|i| i.name == nm).map(|i| i.stack_size);
+        assert_eq!(find("Orb of Transmutation"), Some(580));
+        assert_eq!(find("Greater Orb of Transmutation"), Some(187));
+        assert_eq!(find("Perfect Orb of Transmutation"), Some(4));
+        assert_eq!(find("Orb of Augmentation"), Some(592));
+        assert_eq!(find("Greater Orb of Augmentation"), Some(297));
+        assert_eq!(find("Perfect Orb of Augmentation"), Some(12));
+        assert_eq!(find("Regal Orb"), Some(371));
+        assert_eq!(find("Greater Regal Orb"), Some(19));
+        assert_eq!(find("Exalted Orb"), Some(2216));
+        assert_eq!(find("Chaos Orb"), Some(169));
+        assert_eq!(find("Orb of Alchemy"), Some(74));
+        assert_eq!(find("Vaal Orb"), Some(51));
+        assert_eq!(find("Divine Orb"), Some(2));
+        assert_eq!(find("Orb of Chance"), Some(27));
+        assert_eq!(find("Lesser Jeweller's Orb"), Some(302));
+        assert_eq!(find("Greater Jeweller's Orb"), Some(29));
+        assert_eq!(find("Perfect Jeweller's Orb"), Some(6));
+        assert_eq!(find("Gemcutter's Prism"), Some(116));
+        assert_eq!(find("Blacksmith's Whetstone"), Some(55));
+        assert_eq!(find("Armourer's Scrap"), Some(229));
+        assert_eq!(find("Arcanist's Etcher"), Some(214));
+        assert_eq!(find("Glassblower's Bauble"), Some(44));
+        assert_eq!(find("Artificer's Orb"), Some(34));
+        assert_eq!(find("Regal Shard"), Some(3));
+        assert_eq!(find("Chance Shard"), Some(4));
+        assert_eq!(find("Artificer's Shard"), Some(5));
     }
 
     #[test]
