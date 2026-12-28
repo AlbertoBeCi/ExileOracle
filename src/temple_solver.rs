@@ -68,8 +68,21 @@ pub enum RoomKind {
     Corruption,
     Sacrificial,
     RoyalAccess,
+    Extraction,
+    KisharaVault,
+    TabletVault,
     SealedVault,
     Other,
+}
+
+pub fn is_restricted_room(k: RoomKind) -> bool {
+    matches!(
+        k,
+        RoomKind::RoyalAccess
+            | RoomKind::Extraction
+            | RoomKind::KisharaVault
+            | RoomKind::TabletVault
+    )
 }
 
 pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
@@ -79,6 +92,16 @@ pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
     let l = name.to_lowercase();
     if l.contains("royal access") || l.contains("access chamber") {
         RoomKind::RoyalAccess
+    } else if l.contains("extraction") {
+        RoomKind::Extraction
+    } else if l.contains("kishara") {
+        RoomKind::KisharaVault
+    } else if l.contains("tablet research")
+        || l.contains("research vault")
+        || l.contains("resfarch")
+        || l.contains("research")
+    {
+        RoomKind::TabletVault
     } else if l.contains("legion") {
         RoomKind::LegionBarracks
     } else if l.contains("transcendent") {
@@ -109,7 +132,12 @@ pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
         RoomKind::Corruption
     } else if l.contains("sacrific") || l.contains("altar") {
         RoomKind::Sacrificial
-    } else if l.contains("sealed vault") || l.contains("treasure vault") || l.contains("vault") {
+    } else if l.contains("sealed vault")
+        || l.contains("treasure vault")
+        || l.contains("vault")
+        || l.contains("valilt")
+        || l.contains("vauit")
+    {
         RoomKind::SealedVault
     } else {
         RoomKind::Other
@@ -120,7 +148,7 @@ pub fn classify_room_card(name: &str, is_path: bool) -> RoomKind {
 /// HonorCodes/a-temple-solver rooms.mjs).
 pub fn is_neighbor_allowed(a: RoomKind, b: RoomKind) -> bool {
     use RoomKind::*;
-    if a == Path || b == Path || a == RoyalAccess || b == RoyalAccess {
+    if a == Path || b == Path || is_restricted_room(a) || is_restricted_room(b) {
         return true;
     }
     if a == b {
@@ -737,7 +765,22 @@ pub fn build_synergy_tips(cards: &[RoomCard]) -> Vec<String> {
         let kind = classify_room_card(&c.name, false);
         let tip = match kind {
             RoomKind::RoyalAccess => format!(
-                "{} (#{}): NO la conectes si no puedes llegar también a Atziri (E1) en el mismo run",
+                "{} (#{}): PRIORIDAD #1 — abre la puerta de Atziri. Colócala junto a Atziri, entra y complétala",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::Extraction => format!(
+                "{} (#{}): sala restringida — destruye un objeto para recuperar sus runas/aumentos",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::KisharaVault => format!(
+                "{} (#{}): cofre de divisas (se cierra al abrirlo)",
+                c.name,
+                c.slot + 1
+            ),
+            RoomKind::TabletVault => format!(
+                "{} (#{}): cofre de Tablets (se cierra al abrirlo)",
                 c.name,
                 c.slot + 1
             ),
@@ -978,12 +1021,23 @@ pub fn solve_fastest_to_atziri(
         }
     }
 
-    for c in cards {
-        if c.is_path {
-            continue;
+    // Place RoyalAccess first so it always grabs the best slot closest to Atziri!
+    let mut card_order: Vec<&RoomCard> = cards.iter().filter(|c| !c.is_path).collect();
+    card_order.sort_by_key(|c| {
+        if classify_room_card(&c.name, false) == RoomKind::RoyalAccess {
+            0usize
+        } else if is_restricted_room(classify_room_card(&c.name, false)) {
+            1usize
+        } else {
+            2usize
         }
+    });
+
+    for c in card_order {
         let cand_kind = classify_room_card(&c.name, false);
         let is_guardhouse = cand_kind == RoomKind::Guardhouse;
+        let is_royal = cand_kind == RoomKind::RoyalAccess;
+        let is_restricted = is_restricted_room(cand_kind);
 
         let mut best_cell: Option<(i32, usize, usize)> = None;
         for u in 0..9usize {
@@ -1023,16 +1077,99 @@ pub fn solve_fastest_to_atziri(
                     if is_guardhouse && adj_guardhouse {
                         score -= 20;
                     }
-                    score -= (v as i32 - 4).abs();
+                    if is_royal {
+                        score -= ((8i32 - u as i32).abs() + (v as i32 - 4).abs()) * 5;
+                    } else {
+                        score -= (v as i32 - 4).abs();
+                    }
                     if best_cell.map_or(true, |(bs, _, _)| score > bs) {
                         best_cell = Some((score, u, v));
                     }
                     continue;
                 }
 
-                if on_route {
+                // Royal Access Chamber opens Atziri: allow placing it on (8,4)/(7,4) right next to Atziri!
+                if is_royal {
+                    let mut adj_any_built = false;
+                    let mut adj_conn_path = false;
+                    for &d in &ALL_DIRS {
+                        let (du, dv) = dir_delta(d);
+                        let nu = u as i32 + du;
+                        let nv = v as i32 + dv;
+                        if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                            let (nu, nv) = (nu as usize, nv as usize);
+                            if final_grid[nu][nv].kind != TileKind::Empty {
+                                adj_any_built = true;
+                                if post_conn[nu][nv] && final_grid[nu][nv].kind == TileKind::Path {
+                                    adj_conn_path = true;
+                                }
+                            }
+                        }
+                    }
+                    let dist_atziri = (8i32 - u as i32).abs() + (v as i32 - 4).abs();
+                    if dist_atziri <= 2 || adj_any_built {
+                        let mut score = 200 - dist_atziri * 20;
+                        if adj_conn_path {
+                            score += 40;
+                        } else if adj_any_built {
+                            score += 20;
+                        }
+                        if green > 0 {
+                            score += 80;
+                        }
+                        if best_cell.map_or(true, |(bs, _, _)| score > bs) {
+                            best_cell = Some((score, u, v));
+                        }
+                    }
                     continue;
                 }
+
+                if on_route && !is_restricted {
+                    continue;
+                }
+                if is_restricted {
+                    // Architect Reward Console places Restricted Rooms on preset off-path slots;
+                    // prefer slots adjacent to existing rooms/paths and closer to the forward board.
+                    let mut score = if green > 0 { 120 } else { 0 };
+                    let mut adj_path = false;
+                    let mut adj_any = false;
+                    for &d in &ALL_DIRS {
+                        let (du, dv) = dir_delta(d);
+                        let nu = u as i32 + du;
+                        let nv = v as i32 + dv;
+                        if (0..9).contains(&nu) && (0..9).contains(&nv) {
+                            let (nu, nv) = (nu as usize, nv as usize);
+                            match final_grid[nu][nv].kind {
+                                TileKind::Path => {
+                                    adj_path = true;
+                                    adj_any = true;
+                                    if post_conn[nu][nv] && (final_grid[nu][nv].doors & opp_dir(d)) != 0 {
+                                        score += 35;
+                                    } else {
+                                        score += 20;
+                                    }
+                                }
+                                TileKind::Empty => {}
+                                _ => {
+                                    adj_any = true;
+                                    score += 10;
+                                }
+                            }
+                        }
+                    }
+                    if !adj_any || on_route {
+                        continue;
+                    }
+                    if adj_path {
+                        score += 15;
+                    }
+                    score += (u as i32) * 2 - (v as i32 - 4).abs() * 2;
+                    if best_cell.map_or(true, |(bs, _, _)| score > bs) {
+                        best_cell = Some((score, u, v));
+                    }
+                    continue;
+                }
+
                 // Enforce complete PoE 2 T-R-T & Unique & same-type rules
                 if violates_trt_or_unique(&final_grid, u, v, cand_kind, &placed_kinds) {
                     continue;
@@ -1386,6 +1523,27 @@ mod tests {
         placed5[4][5] = Some(RoomKind::GolemWorks);
         assert!(gains_nothing(&grid5, &placed5, 4, 4, RoomKind::GolemWorks));
         assert!(!gains_nothing(&grid5, &placed5, 4, 4, RoomKind::Armoury)); // Armoury <-> Bronzeworks upgrades Armoury
+    }
+
+    #[test]
+    fn test_architect_restricted_rooms_place_royal_access_near_atziri() {
+        let mut grid = empty_grid();
+        grid[0][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE, ..grid[0][4] };
+        grid[1][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SW, ..grid[1][4] };
+        grid[2][4] = TempleTile { kind: TileKind::Path, doors: DIR_NE | DIR_SW, ..grid[2][4] };
+        grid[6][3] = TempleTile { kind: TileKind::Guardhouse, ..grid[6][3] };
+
+        let cards = vec![
+            RoomCard { slot: 0, name: "Royal Access Chamber".into(), is_path: false, doors: DIR_ALL, screen_x: 180, screen_y: 200 },
+            RoomCard { slot: 1, name: "Extraction Chamber".into(), is_path: false, doors: DIR_ALL, screen_x: 180, screen_y: 270 },
+            RoomCard { slot: 2, name: "Kishara's Vault".into(), is_path: false, doors: DIR_ALL, screen_x: 180, screen_y: 340 },
+            RoomCard { slot: 3, name: "Tablet Research Vault".into(), is_path: false, doors: DIR_ALL, screen_x: 180, screen_y: 410 },
+        ];
+
+        let plan = solve_fastest_to_atziri(&grid, &cards, (1627, 309));
+        assert_eq!(plan.steps.len(), 4, "all 4 restricted rooms should receive a placement");
+        assert_eq!(plan.steps[0].card_slot, 0, "Royal Access must be step 1");
+        assert_eq!((plan.steps[0].target_u, plan.steps[0].target_v), (8, 4), "Royal Access must target tile (8,4) adjacent to Atziri");
     }
 
     #[test]

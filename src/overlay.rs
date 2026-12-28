@@ -703,8 +703,17 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
     SetTextColor(hdc, rgb(255, 222, 115));
     let path_cnt = plan.steps.iter().filter(|s| !s.is_side_room).count();
     let side_cnt = plan.steps.iter().filter(|s| s.is_side_room).count();
+    let has_royal = plan.steps.iter().any(|s| {
+        let low = s.card_name.to_lowercase();
+        low.contains("royal access") || low.contains("access chamber")
+    });
     let hdr_str = if plan.remaining_steps_to_atziri == 0 {
         "RunePOE2 · ¡Ruta directa a Atziri conectada! | Esc cerrar".to_string()
+    } else if has_royal {
+        format!(
+            "RunePOE2 · ¡Royal Access! Colócala junto a Atziri ({} salas) | Esc cerrar",
+            side_cnt
+        )
     } else if plan.steps.is_empty() {
         format!(
             "RunePOE2 · Sin cartas compatibles ({} pasos a Atziri) | Esc cerrar",

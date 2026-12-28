@@ -17,6 +17,7 @@ pub fn is_temple_console(lines: &[OcrLine]) -> bool {
         if lower.contains("temple console")
             || lower.contains("place a room")
             || lower.contains("room cards")
+            || lower.contains("room car")
             || (lower.contains("console") && jaro_winkler(&lower, "temple console") >= 0.85)
         {
             return true;
@@ -284,11 +285,20 @@ pub fn card_ys_changed(prev: &[i32], cur: &[i32]) -> bool {
         .any(|(a, b)| (a - b).abs() >= 10)
 }
 
-fn find_card_diamonds(bgra: &[u8], w: u32, h: u32) -> Vec<(f32, f32, f32, f32)> {
+fn find_card_diamonds_in_rect(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) -> Vec<(f32, f32, f32, f32)> {
     let hf = h as f32;
-    let (x0, y0, sw, sh) = card_diamond_strip_rect(w, h);
-    let x1 = x0 + sw - 1;
-    let y1 = y0 + sh - 1;
+    let x0 = x0.clamp(0, w as i32 - 1);
+    let x1 = x1.clamp(x0, w as i32 - 1);
+    let y0 = y0.clamp(0, h as i32 - 1);
+    let y1 = y1.clamp(y0, h as i32 - 1);
     let min_band_h = (0.055 * hf).round().max(12.0) as i32;
 
     let mut bands: Vec<(i32, i32)> = Vec::new();
@@ -378,6 +388,36 @@ fn find_card_diamonds(bgra: &[u8], w: u32, h: u32) -> Vec<(f32, f32, f32, f32)> 
         }
     }
     cards
+}
+
+fn find_card_diamonds(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    ocr_lines: &[OcrLine],
+) -> Vec<(f32, f32, f32, f32)> {
+    let hf = h as f32;
+    let (x0, y0, sw, sh) = card_diamond_strip_rect(w, h);
+    let cards = find_card_diamonds_in_rect(bgra, w, h, x0, y0, x0 + sw - 1, y0 + sh - 1);
+    if !cards.is_empty() {
+        return cards;
+    }
+
+    // Fallback: locate the "ROOM CARDS" OCR header (tolerating "ROOM CAROS") when viewport is shifted/letterboxed
+    if let Some(rc) = ocr_lines.iter().find(|l| {
+        let low = l.text.to_lowercase();
+        low.contains("room cards") || low.contains("room car")
+    }) {
+        let fx0 = rc.x + (0.14 * hf).round() as i32;
+        let fx1 = rc.x + (0.31 * hf).round() as i32;
+        let fy0 = (rc.y + rc.height).max(0);
+        let fy1 = (0.88 * hf).round() as i32;
+        let found = find_card_diamonds_in_rect(bgra, w, h, fx0, fy0, fx1, fy1);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
 }
 
 fn card_center_bright_ratio(bgra: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32) -> f32 {
@@ -547,21 +587,29 @@ pub fn analyze_temple_bgra(
         }
     }
 
-    // Detect Room Cards dynamically (works for 1..6 cards regardless of vertical centering)
-    let card_diamonds = find_card_diamonds(bgra, width, height);
+    // Detect Room Cards dynamically (works for 1..6 cards regardless of vertical centering or margin)
+    let card_diamonds = find_card_diamonds(bgra, width, height, ocr_lines);
     let mut cards = Vec::new();
     for (slot, (card_cx, card_cy, csx, csy)) in card_diamonds.into_iter().enumerate() {
 
         let mut best_name = String::new();
         let mut best_dist = i32::MAX;
-        let max_x = (0.30 * hf) as i32;
         let max_dy = (0.045 * hf) as i32;
         for l in ocr_lines {
-            if l.x > max_x {
+            if l.x > card_cx.round() as i32 + 20
+                || l.x < card_cx.round() as i32 - (0.34 * hf) as i32
+            {
                 continue;
             }
             let lower = l.text.trim().to_lowercase();
-            if lower.contains("room cards") || lower.contains("life") || lower.contains("shield") {
+            let alpha_cnt = lower.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            if alpha_cnt < 4
+                || lower.contains("room card")
+                || lower.contains("room car")
+                || lower.contains("life")
+                || lower.contains("shield")
+                || lower.contains("ward")
+            {
                 continue;
             }
             let d = (l.y + l.height / 2 - card_cy.round() as i32).abs();
