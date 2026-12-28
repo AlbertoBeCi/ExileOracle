@@ -399,6 +399,12 @@ pub struct LocalPriceMatch {
 }
 
 #[derive(Debug, Clone)]
+pub struct PreviewModLine {
+    pub tier: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct MarketListing {
     pub price_amount: f64,
     pub price_currency: String,
@@ -414,9 +420,9 @@ pub struct MarketListing {
     pub corrupted: bool,
     pub rune_sockets: usize,
     pub properties: Vec<String>,
-    pub rune_mods: Vec<String>,
-    pub implicit_mods: Vec<String>,
-    pub explicit_mods: Vec<String>,
+    pub rune_mods: Vec<PreviewModLine>,
+    pub implicit_mods: Vec<PreviewModLine>,
+    pub explicit_mods: Vec<PreviewModLine>,
 }
 
 #[derive(Debug, Clone)]
@@ -1711,16 +1717,65 @@ fn short_currency(cur: &str) -> String {
     }
 }
 
-fn extract_str_array(obj: &Value, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Cleans GGG PoE 2 glossary markup:
+/// `"[EnergyShield|Energy Shield]"` -> `"Energy Shield"`, `"[Armour]"` -> `"Armour"`.
+pub fn clean_poe2_markup(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let display = inner.rsplit('|').next().unwrap_or(&inner);
+                out.push_str(display);
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+/// Extracts mods from PoE 2 fetch JSON, supporting BOTH plain strings and
+/// PoE 2's structured objects `{ "description": "...", "mods": [{ "tier": "P2" }] }`.
+fn extract_preview_mods(obj: &Value, key: &str) -> Vec<PreviewModLine> {
+    let mut out = Vec::new();
+    let Some(arr) = obj.get(key).and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for entry in arr {
+        if let Some(s) = entry.as_str() {
+            let txt = clean_poe2_markup(s);
+            if !txt.is_empty() {
+                out.push(PreviewModLine { tier: None, text: txt });
+            }
+        } else if let Some(desc) = entry.get("description").and_then(|v| v.as_str()) {
+            let txt = clean_poe2_markup(desc);
+            if txt.is_empty() {
+                continue;
+            }
+            let tiers: Vec<String> = entry
+                .get("mods")
+                .and_then(|v| v.as_array())
+                .map(|ms| {
+                    ms.iter()
+                        .filter_map(|m| m.get("tier").and_then(|t| t.as_str()).map(str::to_string))
+                        .filter(|t| !t.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tier = if tiers.is_empty() {
+                None
+            } else {
+                Some(tiers.join("+"))
+            };
+            out.push(PreviewModLine { tier, text: txt });
+        }
+    }
+    out
 }
 
 fn extract_properties_from_item_json(item: &Value) -> Vec<String> {
@@ -1729,10 +1784,11 @@ fn extract_properties_from_item_json(item: &Value) -> Vec<String> {
         return out;
     };
     for p in props {
-        let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+        let Some(raw_name) = p.get("name").and_then(|v| v.as_str()) else {
             continue;
         };
-        if name.trim().is_empty() {
+        let name = clean_poe2_markup(raw_name);
+        if name.is_empty() {
             continue;
         }
         let vals: Vec<String> = p
@@ -1744,13 +1800,13 @@ fn extract_properties_from_item_json(item: &Value) -> Vec<String> {
                         pair.as_array()
                             .and_then(|a| a.first())
                             .and_then(|s| s.as_str())
-                            .map(str::to_string)
+                            .map(clean_poe2_markup)
                     })
                     .collect()
             })
             .unwrap_or_default();
         if vals.is_empty() {
-            out.push(name.to_string());
+            out.push(name);
         } else {
             out.push(format!("{name}: {}", vals.join(", ")));
         }
@@ -1761,7 +1817,12 @@ fn extract_properties_from_item_json(item: &Value) -> Vec<String> {
 fn extract_quality_from_item_json(item: &Value) -> Option<u32> {
     let props = item.get("properties")?.as_array()?;
     for p in props {
-        if p.get("name").and_then(|v| v.as_str()) == Some("Quality") {
+        let name = p
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(clean_poe2_markup)
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case("Quality") {
             let val = p
                 .get("values")?
                 .as_array()?
@@ -1931,18 +1992,18 @@ pub fn query_trade2_for_item(
                     .map(extract_properties_from_item_json)
                     .unwrap_or_default();
                 let rune_mods = item_json
-                    .map(|i| extract_str_array(i, "runeMods"))
+                    .map(|i| extract_preview_mods(i, "runeMods"))
                     .unwrap_or_default();
                 let mut implicit_mods = item_json
-                    .map(|i| extract_str_array(i, "enchantMods"))
+                    .map(|i| extract_preview_mods(i, "enchantMods"))
                     .unwrap_or_default();
                 if let Some(i) = item_json {
-                    implicit_mods.extend(extract_str_array(i, "implicitMods"));
+                    implicit_mods.extend(extract_preview_mods(i, "implicitMods"));
                 }
                 let mut explicit_mods = Vec::new();
                 if let Some(i) = item_json {
                     for k in ["fracturedMods", "explicitMods", "desecratedMods", "craftedMods"] {
-                        explicit_mods.extend(extract_str_array(i, k));
+                        explicit_mods.extend(extract_preview_mods(i, k));
                     }
                 }
                 listings.push(MarketListing {
@@ -2184,14 +2245,39 @@ Item Level: 72
             corrupted: true,
             rune_sockets: 3,
             properties: vec!["Armour: 1736".into()],
-            rune_mods: vec!["54% increased Armour".into()],
+            rune_mods: vec![PreviewModLine {
+                tier: None,
+                text: "54% increased Armour".into(),
+            }],
             implicit_mods: vec![],
-            explicit_mods: vec!["+246 to maximum Life".into()],
+            explicit_mods: vec![PreviewModLine {
+                tier: Some("P1".into()),
+                text: "+246 to maximum Life".into(),
+            }],
         };
         let listings = vec![mk_lst(1.0, "A"), mk_lst(1.5, "B"), mk_lst(2.0, "C")];
         let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
         assert_eq!(est.recommended_text, "1.5 div");
         assert_eq!(est.comparables, 3);
         assert!(est.why_not_more.contains("Por qué no vale"));
+
+        // Verify PoE 2 object-format explicitMods & bracket markup cleaner
+        assert_eq!(
+            clean_poe2_markup("+52 to maximum [EnergyShield|Energy Shield]"),
+            "+52 to maximum Energy Shield"
+        );
+        assert_eq!(clean_poe2_markup("[Armour]"), "Armour");
+        let mock_item = json!({
+            "explicitMods": [
+                {
+                    "description": "+246 to maximum [Life]",
+                    "mods": [{ "tier": "P1" }]
+                }
+            ]
+        });
+        let pmods = extract_preview_mods(&mock_item, "explicitMods");
+        assert_eq!(pmods.len(), 1);
+        assert_eq!(pmods[0].tier.as_deref(), Some("P1"));
+        assert_eq!(pmods[0].text, "+246 to maximum Life");
     }
 }

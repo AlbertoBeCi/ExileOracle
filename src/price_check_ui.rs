@@ -132,8 +132,8 @@ static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
 static PC_HITS: Mutex<Vec<((i32, i32, i32, i32), HitAction)>> = Mutex::new(Vec::new());
 static PC_HOVER: Mutex<Option<HitAction>> = Mutex::new(None);
 
-const PREVIEW_W: i32 = 376;
-const PREVIEW_H: i32 = 460;
+const PREVIEW_W: i32 = 412;
+const PREVIEW_H: i32 = 500;
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -431,7 +431,7 @@ unsafe fn paint_preview_window(hwnd: HWND) {
                 }
                 draw_text(
                     hdc,
-                    rm,
+                    &rm.text,
                     (16, y, cw - 16, y + 18),
                     DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
@@ -452,7 +452,7 @@ unsafe fn paint_preview_window(hwnd: HWND) {
                 }
                 draw_text(
                     hdc,
-                    im,
+                    &im.text,
                     (16, y, cw - 16, y + 18),
                     DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
@@ -461,21 +461,37 @@ unsafe fn paint_preview_window(hwnd: HWND) {
             y += 4;
         }
 
-        // Explicit / Fractured / Desecrated mods
+        // Explicit / Fractured / Desecrated mods (with P1/S2 tier badges!)
         if !lst.explicit_mods.is_empty() {
             draw_round(hdc, (12, y, cw - 12, y + 1), 1, p.border_subtle, p.border_subtle);
             y += 6;
             SelectObject(hdc, f_small);
-            SetTextColor(hdc, rgb(p.text));
             for em in &lst.explicit_mods {
-                if y + 20 > ch - 56 {
+                if y + 20 > ch - 62 {
                     break;
                 }
+                if let Some(ref tier) = em.tier {
+                    let t_col = if tier.starts_with('P') {
+                        p.red
+                    } else if tier.starts_with('S') {
+                        p.cyan_bright
+                    } else {
+                        p.gold_bright
+                    };
+                    SetTextColor(hdc, rgb(t_col));
+                    draw_text(
+                        hdc,
+                        tier,
+                        (14, y, 56, y + 18),
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                }
+                SetTextColor(hdc, rgb(p.text));
                 draw_text(
                     hdc,
-                    em,
-                    (16, y, cw - 16, y + 18),
-                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                    &em.text,
+                    (58, y, cw - 14, y + 18),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
                 y += 19;
             }
