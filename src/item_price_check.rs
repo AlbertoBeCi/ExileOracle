@@ -768,6 +768,9 @@ fn is_high_value_template(t: &str) -> bool {
         || t.contains("increased physical damage")
         || t.contains("adds # to #")
         || t.contains("charm slot")
+        || t.contains("use remaining")
+        || t.contains("uses remaining")
+        || t.contains("empowers the map boss")
 }
 
 fn clean_superior(s: &str) -> String {
@@ -1503,6 +1506,15 @@ impl Trade2StatsDb {
                         let norm = normalize_mod_template(text);
                         let key = format!("{gid}|{norm}");
                         map.entry(key).or_insert_with(|| id.to_string());
+                        if text.contains('\n') {
+                            if let Some(first_line) = text.lines().next() {
+                                let first_norm = normalize_mod_template(first_line);
+                                if !first_norm.is_empty() {
+                                    map.entry(format!("{gid}|{first_norm}"))
+                                        .or_insert_with(|| id.to_string());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1520,6 +1532,23 @@ impl Trade2StatsDb {
     }
 
     pub fn resolve_mod(&self, kind: ModKind, template: &str, is_local_slot: bool) -> Option<String> {
+        // Direct Tablet implicit / uses-remaining mappings (works even with older stats caches)
+        if template == "# uses remaining" || template == "# use remaining" {
+            return Some("pseudo.pseudo_number_of_uses_remaining".to_string());
+        }
+        match template {
+            "empowers the map boss of a map" => return Some("implicit.stat_3376302538".to_string()),
+            "adds irradiated to a map" => return Some("implicit.stat_4041853756".to_string()),
+            "adds an otherworldy breach to a map" | "adds an otherworldly breach to a map" => {
+                return Some("implicit.stat_2219129443".to_string());
+            }
+            "adds a kalguuran expedition to a map" => return Some("implicit.stat_1714888636".to_string()),
+            "adds a mirror of delirium to a map" => return Some("implicit.stat_3879011313".to_string()),
+            "adds ritual altars to a map" => return Some("implicit.stat_3166002380".to_string()),
+            "adds vaal beacons to a map" => return Some("implicit.stat_3035440454".to_string()),
+            "adds abysses to a map" => return Some("implicit.stat_2369421690".to_string()),
+            _ => {}
+        }
         let local_tpl = format!("{template} (local)");
         if is_local_slot {
             let primary_local = format!("{}|{local_tpl}", kind.group_key());
@@ -3507,5 +3536,57 @@ Item Level: 81
         assert!(est.quick_sell_text.contains("comp. ≥2d"), "{}", est.quick_sell_text);
         // Discounted below 1.0 div because 4 competing listings sat unsold >= 2 days
         assert!(est.recommended_text.contains("0.8 div") || est.recommended_text.contains("0.9 div"), "{}", est.recommended_text);
+    }
+
+    #[test]
+    fn test_tablet_uses_remaining_and_all_tablet_implicits_resolve() {
+        let clip = "\
+Item Class: Tablet
+Rarity: Rare
+Voidtouched Secrets
+Overseer Tablet
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
+Empowers the Map Boss of a Map
+{ Implicit Modifier }
+7 uses remaining
+--------
+{ Prefix Modifier \"\" (Tier: 1) }
+11(9-14)% increased Rarity of Items found in Map
+{ Suffix Modifier \"\" (Tier: 1) }
+Map contains 2 additional Strongboxes — Unscalable Value";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed tablet");
+        let sdb = Trade2StatsDb::default();
+        sdb.bind_item_mods(&mut item);
+
+        let empower = item
+            .mods
+            .iter()
+            .find(|m| m.template == "empowers the map boss of a map")
+            .expect("empower boss mod");
+        assert_eq!(empower.stat_id.as_deref(), Some("implicit.stat_3376302538"));
+
+        let uses = item
+            .mods
+            .iter()
+            .find(|m| m.template == "# uses remaining")
+            .expect("uses remaining mod");
+        assert_eq!(
+            uses.stat_id.as_deref(),
+            Some("pseudo.pseudo_number_of_uses_remaining")
+        );
+        assert_eq!(uses.value, Some(7.0));
+
+        assert_eq!(
+            sdb.resolve_mod(ModKind::Implicit, "adds irradiated to a map", false).as_deref(),
+            Some("implicit.stat_4041853756")
+        );
+        assert_eq!(
+            sdb.resolve_mod(ModKind::Implicit, "adds ritual altars to a map", false).as_deref(),
+            Some("implicit.stat_3166002380")
+        );
     }
 }
