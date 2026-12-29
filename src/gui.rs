@@ -3,9 +3,9 @@ use crate::config::{format_hotkey, Config};
 use crate::overlay::HotkeyBindings;
 use crate::prices::format_div_ex_cha;
 use crate::stash_api::StashValuation;
-use crate::stash_history::{latest_delta, CategorySlice, DailyBalance, StashSnapshot};
+use crate::stash_history::{latest_delta, CategorySlice, DailyBalance, StashCache, StashSnapshot};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -76,6 +76,7 @@ pub struct GuiState {
     pub last_rows: Vec<String>,
     pub last_stash: Option<StashValuation>,
     pub stash_history: Vec<StashSnapshot>,
+    pub stash_cache: StashCache,
     pub daily_balance: DailyBalance,
     pub stash_breakdown: Vec<CategorySlice>,
     pub logs: VecDeque<String>,
@@ -116,6 +117,7 @@ static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 // 0 = account_name, 1 = excluded_stash_tabs, 2 = stash search box
 static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
 static DRAGGING_FONT_SLIDER: AtomicBool = AtomicBool::new(false);
+static HOVER_CHART_IDX: AtomicIsize = AtomicIsize::new(-1);
 
 pub fn reset_main_scroll() {
     *MAIN_SCROLL.lock().unwrap() = 0;
@@ -738,12 +740,41 @@ unsafe extern "system" fn gui_wnd_proc(
                 return LRESULT(0);
             }
             let new_hover = hit_test(x, y);
-            let changed = {
+            let mut changed = {
                 let mut h = HOVER_ID.lock().unwrap();
                 let c = *h != new_hover;
                 *h = new_hover;
                 c
             };
+            let new_chart_idx = if *ACTIVE_VIEW.lock().unwrap() == ActiveView::Stash {
+                let chart_x = SIDEBAR_W + 24 + 48;
+                let chart_y = 78 + 52;
+                let chart_w = (690 - 18 - chart_x).max(60);
+                let chart_h = 98;
+                if x >= chart_x - 6 && x <= chart_x + chart_w + 6 && y >= chart_y - 6 && y <= chart_y + chart_h + 6 {
+                    let n = GUI_SHARED
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().and_then(|s| s.state.lock().ok().map(|st| st.stash_history.len())))
+                        .unwrap_or(0);
+                    if n == 0 {
+                        -1
+                    } else if n == 1 {
+                        0
+                    } else {
+                        let pw = (chart_w - 16).max(1) as f32;
+                        let ratio = ((x - (chart_x + 6)) as f32 / pw).clamp(0.0, 1.0);
+                        (ratio * (n - 1) as f32).round() as isize
+                    }
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            if HOVER_CHART_IDX.swap(new_chart_idx, Ordering::Relaxed) != new_chart_idx {
+                changed = true;
+            }
             if changed {
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -807,10 +838,12 @@ unsafe extern "system" fn gui_wnd_proc(
                                 cancel_capture_if_active();
                                 if let Ok(mut gst) = shared.state.lock() {
                                     gst.daily_balance.clear_today();
+                                    gst.stash_cache.clear_today();
                                     let _ = crate::stash_history::save_daily_balance(&gst.daily_balance);
+                                    let _ = crate::stash_history::save_stash_cache(&gst.stash_cache);
                                     gst.status_kind = StatusKind::Ready;
-                                    gst.status_text = "Balance diario reiniciado".to_string();
-                                    gst.push_log("Balance del día reiniciado".to_string());
+                                    gst.status_text = "Balance diario y caché reiniciados".to_string();
+                                    gst.push_log("Balance del día y caché reiniciados".to_string());
                                 }
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -1469,6 +1502,97 @@ unsafe fn paint_gui(hwnd: HWND) {
                 if let (Some(first), Some(last)) = (st.stash_history.first(), st.stash_history.last()) {
                     draw_text_line(hdc, &first.short_label(), chart_x, chart_y + chart_h + 2, chart_x + 70, lc.3 - 4);
                     draw_text_right(hdc, &last.short_label(), chart_x + chart_w - 70, chart_y + chart_h + 2, chart_x + chart_w, lc.3 - 4);
+                }
+
+                // Interactive hover crosshair + historical snapshot tooltip on chart vertices
+                let h_idx = HOVER_CHART_IDX.load(Ordering::Relaxed);
+                if h_idx >= 0 && (h_idx as usize) < st.stash_history.len() {
+                    let hi = h_idx as usize;
+                    let n = st.stash_history.len();
+                    let snap = &st.stash_history[hi];
+                    let pw = (chart_w - 16).max(1) as f32;
+                    let ph = (chart_h - 16).max(1) as f32;
+                    let fx = if n <= 1 { 0.5 } else { hi as f32 / (n - 1) as f32 };
+                    let fy = if (max_v - min_v).abs() > 1e-6 {
+                        ((snap.total_div - min_v) / (max_v - min_v)).clamp(0.0, 1.0) as f32
+                    } else {
+                        0.5
+                    };
+                    let vx = chart_x + 6 + (fx * pw).round() as i32;
+                    let vy = chart_y + 10 + ((1.0 - fy) * ph).round() as i32;
+
+                    let c_pen = CreatePen(PS_SOLID, 1, rgb(C_GOLD));
+                    let old_p = SelectObject(hdc, c_pen);
+                    let _ = MoveToEx(hdc, vx, chart_y + 4, None);
+                    let _ = LineTo(hdc, vx, chart_y + chart_h - 4);
+                    SelectObject(hdc, old_p);
+                    let _ = DeleteObject(c_pen);
+
+                    let h_br = CreateSolidBrush(rgb(C_GOLD_BRIGHT));
+                    let h_pen = CreatePen(PS_SOLID, 2, rgb(C_CARD));
+                    let ob = SelectObject(hdc, h_br);
+                    let op = SelectObject(hdc, h_pen);
+                    let _ = Ellipse(hdc, vx - 5, vy - 5, vx + 5, vy + 5);
+                    SelectObject(hdc, ob);
+                    SelectObject(hdc, op);
+                    let _ = DeleteObject(h_br);
+                    let _ = DeleteObject(h_pen);
+
+                    let mut tip_lines: Vec<(String, (u8, u8, u8))> = Vec::new();
+                    tip_lines.push((
+                        format!("{}  ·  {:.2} div ({:.0} ex)", snap.date_time_label(), snap.total_div, snap.total_ex),
+                        C_GOLD_BRIGHT,
+                    ));
+                    if snap.delta_div.abs() >= 0.005 {
+                        let sign = if snap.delta_div >= 0.0 { "+" } else { "" };
+                        let col = if snap.delta_div >= 0.0 { C_GREEN } else { C_RED };
+                        tip_lines.push((
+                            format!("Cambio real: {sign}{:.2} div ({sign}{:.1}%)", snap.delta_div, snap.delta_pct),
+                            col,
+                        ));
+                    } else if hi > 0 {
+                        let prev_d = st.stash_history[hi - 1].total_div;
+                        let dd = snap.total_div - prev_d;
+                        let dp = if prev_d.abs() > 1e-6 { (dd / prev_d) * 100.0 } else { 0.0 };
+                        let sign = if dd >= 0.0 { "+" } else { "" };
+                        let col = if dd >= 0.0 { C_GREEN } else { C_RED };
+                        tip_lines.push((
+                            format!("Cambio: {sign}{dd:.2} div ({sign}{dp:.1}%)"),
+                            col,
+                        ));
+                    } else {
+                        tip_lines.push(("Primera lectura de la sesión".to_string(), C_TEXT_MUTED));
+                    }
+                    if !snap.tabs_summary.is_empty() {
+                        let tabs_str: String = snap
+                            .tabs_summary
+                            .iter()
+                            .take(3)
+                            .map(|(lbl, d)| format!("{lbl} {d:.1}d"))
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        tip_lines.push((tabs_str, C_TEXT_MUTED));
+                    }
+                    for d_line in snap.top_deltas.iter().take(3) {
+                        let col = if d_line.contains("(+") || d_line.starts_with('+') {
+                            C_GREEN
+                        } else {
+                            C_RED
+                        };
+                        tip_lines.push((d_line.clone(), col));
+                    }
+
+                    let tip_w = 276i32;
+                    let tip_h = 12 + tip_lines.len() as i32 * 16;
+                    let tip_x = if vx + 14 + tip_w <= 1008 { vx + 14 } else { (vx - 14 - tip_w).max(lc.0 + 6) };
+                    let tip_y = (vy - tip_h / 2).clamp(lc.1 + 8, (lc.3 + 42 - tip_h).max(lc.1 + 8));
+                    draw_round_box(hdc, tip_x, tip_y, tip_x + tip_w, tip_y + tip_h, 7, C_SIDEBAR, C_GOLD);
+                    SelectObject(hdc, font_small);
+                    for (li, (txt, col)) in tip_lines.iter().enumerate() {
+                        let ly = tip_y + 6 + li as i32 * 16;
+                        SetTextColor(hdc, rgb(*col));
+                        draw_text_line(hdc, txt, tip_x + 10, ly, tip_x + tip_w - 10, ly + 15);
+                    }
                 }
 
                 // Right Card: Category Donut breakdown

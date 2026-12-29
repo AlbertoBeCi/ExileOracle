@@ -278,7 +278,11 @@ fn main() {
     ));
 
     let init_history = stash_history::load_history();
-    let init_daily = stash_history::load_daily_balance();
+    let init_cache = stash_history::load_stash_cache();
+    let mut init_daily = stash_history::load_daily_balance();
+    if !init_cache.tabs.is_empty() {
+        init_daily.sync_from_cache(&init_cache);
+    }
     let init_stash_count = shared_db.read().map(|d| d.cache.stash_items.len()).unwrap_or(0);
     let gui_state = Arc::new(Mutex::new(GuiState {
         league: init_league,
@@ -291,6 +295,7 @@ fn main() {
         last_rows: Vec::new(),
         last_stash: None,
         stash_history: init_history,
+        stash_cache: init_cache,
         daily_balance: init_daily,
         stash_breakdown: Vec::new(),
         logs: init_logs,
@@ -925,29 +930,19 @@ fn main() {
                             }
 
                             if let Ok(mut gst) = gui_ref.lock() {
-                                let (source_key, source_label) = if scan_all_public {
-                                    ("public_all".to_string(), "Públicas".to_string())
-                                } else if val_for_gui.tab_filter == "Essences (privada)" {
-                                    ("essences_private".to_string(), "Essences".to_string())
-                                } else if !val_for_gui.tab_badges.is_empty() {
-                                    ("currency_private".to_string(), "Currency".to_string())
-                                } else if val_for_gui.tab_filter.is_empty() {
-                                    ("public_all".to_string(), "Públicas".to_string())
-                                } else {
-                                    (
-                                        format!("tab:{}", val_for_gui.tab_filter.to_lowercase()),
-                                        val_for_gui.tab_filter.clone(),
-                                    )
-                                };
-                                gst.daily_balance
-                                    .upsert(&source_key, &source_label, &val_for_gui);
+                                let diff = gst
+                                    .stash_cache
+                                    .apply_valuation(&val_for_gui, scan_all_public);
+                                let _ = stash_history::save_stash_cache(&gst.stash_cache);
+                                let cache_copy = gst.stash_cache.clone();
+                                gst.daily_balance.sync_from_cache(&cache_copy);
                                 let _ = stash_history::save_daily_balance(&gst.daily_balance);
-                                let daily_copy = gst.daily_balance.clone();
-                                stash_history::record_daily_snapshot(
+                                stash_history::record_snapshot_from_cache(
                                     &mut gst.stash_history,
-                                    &daily_copy,
+                                    &cache_copy,
+                                    &diff,
                                 );
-                                let (day_div, _, _, _) = daily_copy.totals();
+                                let (day_div, _, _, _) = cache_copy.totals();
                                 gst.last_stash = Some(val_for_gui);
                                 gst.stash_breakdown = breakdown;
                                 gst.last_rows = summary_rows;
