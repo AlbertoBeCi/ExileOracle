@@ -1207,14 +1207,15 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 }
             });
             let is_vaal_mod = tier_label.as_deref() == Some("VAL");
+            let is_t1 = matches!(tier_label.as_deref(), Some("P1") | Some("S1"));
             let is_unique_special = rarity == ItemRarity::Unique
                 && (kind == ModKind::Enchant
                     || (mutated && kind == ModKind::Skill)
                     || line_is_mutated
                     || is_vaal_mod);
             let is_primary = is_unique_special
-                || (matches!(rarity, ItemRarity::Normal | ItemRarity::Rare)
-                    && is_high_value_template(&template)
+                || (matches!(rarity, ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare)
+                    && (is_t1 || is_high_value_template(&template))
                     && kind != ModKind::Rune);
             mods.push(ParsedMod {
                 raw_text: line.to_string(),
@@ -1225,7 +1226,13 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 value: val,
                 min_filter,
                 stat_id: None,
-                enabled: is_unique_special && kind != ModKind::Rune,
+                enabled: (is_unique_special
+                    || (is_t1
+                        && matches!(
+                            rarity,
+                            ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare
+                        )))
+                    && kind != ModKind::Rune,
                 is_primary,
             });
             added_in_sec = true;
