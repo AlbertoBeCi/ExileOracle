@@ -490,6 +490,7 @@ pub struct LocalPriceMatch {
     pub div: f64,
     pub ex: f64,
     pub cha: f64,
+    pub is_ange_exchange: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1390,6 +1391,7 @@ pub fn lookup_local_price(item: &ParsedItem, db: &PriceDb) -> Option<LocalPriceM
                 div: p.divine_value,
                 ex: p.exalted_value,
                 cha: p.chaos_value,
+                is_ange_exchange: !p.category.starts_with("Unique:"),
             });
         }
         if let Some(p) = db.find_item(c) {
@@ -1398,6 +1400,8 @@ pub fn lookup_local_price(item: &ParsedItem, db: &PriceDb) -> Option<LocalPriceM
                 div: p.divine_value,
                 ex: p.exalted_value,
                 cha: p.chaos_value,
+                is_ange_exchange: !p.category.starts_with("Unique:")
+                    && item.rarity != ItemRarity::Unique,
             });
         }
     }

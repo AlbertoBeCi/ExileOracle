@@ -1335,14 +1335,49 @@ unsafe fn paint_popup(hwnd: HWND) {
             );
         }
         SearchStatus::Idle => {
-            SelectObject(hdc, f_small);
-            SetTextColor(hdc, rgb(p.text_muted));
-            draw_text(
-                hdc,
-                "Pulsa Buscar para calcular el precio recomendado",
-                (est_r.0 + 10, est_r.1, est_r.2 - 10, est_r.3),
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-            );
+            if let Some(ref lp) = state.local_price.as_ref().filter(|l| l.is_ange_exchange) {
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.cyan_bright));
+                draw_text(
+                    hdc,
+                    "VENTA DIRECTA ANGE · poe.ninja",
+                    (est_r.0 + 10, est_r.1 + 4, est_r.2 - 10, est_r.1 + 18),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+                let main_p = if lp.div >= 1.0 {
+                    format!("{:.2} div", lp.div)
+                } else {
+                    format!("{:.1} ex", lp.ex)
+                };
+                let f_big = mk_font(-20, FW_BOLD.0 as i32);
+                SelectObject(hdc, f_big);
+                SetTextColor(hdc, rgb(p.gold_bright));
+                draw_text(
+                    hdc,
+                    &main_p,
+                    (est_r.0 + 10, est_r.1 + 18, est_r.0 + 140, est_r.1 + 44),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+                let _ = DeleteObject(f_big);
+
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.text_soft));
+                draw_text(
+                    hdc,
+                    &format!("{:.2} div / {:.1} ex / {:.1} cha", lp.div, lp.ex, lp.cha),
+                    (est_r.0 + 10, est_r.1 + 48, est_r.2 - 10, est_r.3 - 4),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+            } else {
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.text_muted));
+                draw_text(
+                    hdc,
+                    "Pulsa Buscar para calcular el precio recomendado",
+                    (est_r.0 + 10, est_r.1, est_r.2 - 10, est_r.3),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+            }
         }
     }
 
@@ -1518,6 +1553,61 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.text_muted));
                 draw_text(hdc, &format!("hace {}", lst.indexed_ago), (res_r.2 - 90, ly, res_r.2 - 10, ly + row_h - 2), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
             }
+        }
+    } else if matches!(state.search, SearchStatus::Idle) {
+        if let Some(ref lp) = state.local_price.as_ref().filter(|l| l.is_ange_exchange) {
+            let cy = (res_r.1 + res_r.3) / 2;
+            let banner = (res_r.0 + 28, (cy - 68).max(res_r.1 + 14), res_r.2 - 28, (cy + 68).min(res_r.3 - 14));
+            draw_round(hdc, banner, 10, p.gold_fill, p.gold);
+
+            let badge = (banner.0 + 96, banner.1 + 12, banner.2 - 96, banner.1 + 34);
+            draw_round(hdc, badge, 6, p.cyan_fill, p.cyan);
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.cyan_bright));
+            draw_text(hdc, "VENTA DIRECTA ANGE", badge, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+
+            let main_p = if lp.div >= 1.0 {
+                format!("{:.2} div", lp.div)
+            } else {
+                format!("{:.1} ex", lp.ex)
+            };
+            let f_hero = mk_font(-30, FW_BOLD.0 as i32);
+            SelectObject(hdc, f_hero);
+            SetTextColor(hdc, rgb(p.gold_bright));
+            draw_text(
+                hdc,
+                &main_p,
+                (banner.0 + 16, banner.1 + 40, banner.2 - 16, banner.1 + 78),
+                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+            );
+            let _ = DeleteObject(f_hero);
+
+            let stack = state.item.as_ref().map(|i| i.stack_size.max(1)).unwrap_or(1);
+            let conv = if stack > 1 {
+                format!(
+                    "Unidad: {:.2} div · {:.1} ex · {:.1} cha   |   Stack ×{}: {:.2} div / {:.0} ex",
+                    lp.div, lp.ex, lp.cha, stack, lp.div * stack as f64, lp.ex * stack as f64
+                )
+            } else {
+                format!("{:.2} div  ·  {:.1} ex  ·  {:.1} cha   (poe.ninja)", lp.div, lp.ex, lp.cha)
+            };
+            SelectObject(hdc, f_sub);
+            SetTextColor(hdc, rgb(p.text));
+            draw_text(
+                hdc,
+                &conv,
+                (banner.0 + 12, banner.1 + 82, banner.2 - 12, banner.1 + 104),
+                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+            );
+
+            SelectObject(hdc, f_small);
+            SetTextColor(hdc, rgb(p.text_muted));
+            draw_text(
+                hdc,
+                "Se tradea en Ange (Currency Exchange) · Pulsa Buscar para ver anuncios",
+                (banner.0 + 12, banner.3 - 24, banner.2 - 12, banner.3 - 6),
+                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+            );
         }
     }
 

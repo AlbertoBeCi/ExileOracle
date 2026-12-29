@@ -357,12 +357,14 @@ fn main() {
                 )
             };
             let title = item.display_title();
-            let auto_search = matches!(
-                item.rarity,
-                item_price_check::ItemRarity::Unique
-                    | item_price_check::ItemRarity::Rare
-                    | item_price_check::ItemRarity::Gem
-            ) || local_price.is_none();
+            let is_ange_ex = local_price.as_ref().map_or(false, |lp| lp.is_ange_exchange);
+            let auto_search = !is_ange_ex
+                && (matches!(
+                    item.rarity,
+                    item_price_check::ItemRarity::Unique
+                        | item_price_check::ItemRarity::Rare
+                        | item_price_check::ItemRarity::Gem
+                ) || local_price.is_none());
 
             price_check_ui::show_price_check_popup(item, local_price, league, rates, auto_search);
             set_status_and_log(
