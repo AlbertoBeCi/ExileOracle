@@ -1679,6 +1679,10 @@ impl Trade2StatsDb {
                 };
                 if let Some(id) = waystone_override {
                     m.stat_id = Some(id.to_string());
+                    if m.kind == ModKind::Explicit {
+                        m.enabled = true;
+                        m.is_primary = true;
+                    }
                     continue;
                 }
             }
@@ -1702,6 +1706,10 @@ impl Trade2StatsDb {
             }
             m.stat_id = self.resolve_mod(m.kind, &m.template, is_local);
             if let Some(ref sid) = m.stat_id {
+                if is_waystone && m.kind == ModKind::Explicit {
+                    m.enabled = true;
+                    m.is_primary = true;
+                }
                 if self.no_value_stats.contains(sid)
                     || m.template
                         == "every # seconds, gain a random non-damaging shrine buff for # seconds"
@@ -3285,9 +3293,11 @@ Item Level: 81";
         let db = Trade2StatsDb::default();
         db.bind_item_mods(&mut item);
 
-        for m in &mut item.mods {
+        for m in &item.mods {
             assert!(m.stat_id.is_some(), "waystone mod '{}' should be bindable", m.clean_text);
-            m.enabled = true;
+            if m.kind == ModKind::Explicit {
+                assert!(m.enabled, "waystone EXP mod '{}' should be enabled by default", m.clean_text);
+            }
         }
 
         let payload = build_item_search_payload(&item, SearchOptions::default());
