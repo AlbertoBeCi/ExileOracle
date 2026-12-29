@@ -698,8 +698,15 @@ pub fn extract_mod_value(raw: &str) -> Option<f64> {
     }
     if nums.is_empty() {
         None
+    } else if nums.len() == 2 {
+        let low = cleaned.to_ascii_lowercase();
+        if low.contains(" to ") && (low.starts_with("adds ") || low.contains("damage")) {
+            Some((nums[0] + nums[1]) * 0.5)
+        } else {
+            Some(nums[0])
+        }
     } else {
-        Some(nums.iter().sum::<f64>() / nums.len() as f64)
+        Some(nums[0])
     }
 }
 
@@ -1243,21 +1250,14 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         }
     }
 
-    // On non-mutated Uniques, auto-enable up to 3 numeric variable mods (excluding Runes & Skills)
-    // so the initial search targets the item's actual rolls (matching Exiled Exchange 2).
-    if rarity == ItemRarity::Unique && !mutated {
-        let mut uniq_enabled = mods.iter().filter(|m| m.enabled).count();
+    // On Unique items, mark all intrinsic mods (Implicit, Enchant, Explicit, etc.) as enabled
+    // by default with exact values, leaving Runes (RUN) and Pseudo totals (TOT) unchecked.
+    if rarity == ItemRarity::Unique {
         for m in &mut mods {
-            if uniq_enabled >= 3 {
-                break;
-            }
-            if !m.enabled
-                && !matches!(m.kind, ModKind::Rune | ModKind::Skill)
-                && m.value.is_some()
-            {
+            let is_skill_ok = mutated || m.kind != ModKind::Skill;
+            if !matches!(m.kind, ModKind::Rune | ModKind::Pseudo) && is_skill_ok {
                 m.enabled = true;
                 m.is_primary = true;
-                uniq_enabled += 1;
             }
         }
     }
@@ -3174,16 +3174,15 @@ Corrupted";
         assert_eq!(item.ilvl, Some(73));
         assert_eq!(item.rune_sockets, Some(1));
 
-        // First 3 mods at the top must be the auto-enabled Enchant (Corruption Enhancement),
-        // Skill (Herald of the Royal Queen), and Vaal Unique Modifier (Bleeding Magnitude)!
+        // First 3 special mods at the top must be ENC, SKL, VAL (all non-Rune/non-Pseudo mods enabled, TOT/RUN disabled)
         let enabled: Vec<&ParsedMod> = item.mods.iter().filter(|m| m.enabled).collect();
-        assert_eq!(enabled.len(), 3, "expected 3 auto-enabled special mods, got {enabled:?}");
+        assert!(enabled.len() >= 3, "expected >= 3 enabled mods, got {enabled:?}");
         assert_eq!(enabled[0].kind, ModKind::Enchant);
         assert_eq!(enabled[0].tier_label.as_deref(), Some("ENC"));
         assert_eq!(enabled[1].kind, ModKind::Skill);
         assert_eq!(enabled[1].tier_label.as_deref(), Some("SKL"));
-        assert_eq!(enabled[2].tier_label.as_deref(), Some("VAL"));
-        assert!(enabled[2].template.contains("magnitude of bleeding"));
+        assert!(enabled.iter().any(|m| m.tier_label.as_deref() == Some("VAL") && m.template.contains("magnitude of bleeding")));
+        assert!(item.mods.iter().filter(|m| matches!(m.kind, ModKind::Rune | ModKind::Pseudo)).all(|m| !m.enabled));
     }
 
     #[test]
@@ -3327,7 +3326,13 @@ You take 5% of damage from Blocked Hits";
         let skill_mod = item.mods.iter().find(|m| m.kind == ModKind::Skill).unwrap();
         assert!(!skill_mod.enabled);
         let enabled_count = item.mods.iter().filter(|m| m.enabled).count();
-        assert_eq!(enabled_count, 3);
+        assert_eq!(enabled_count, 4);
+
+        // "Regenerate 2 Life per second for every 10 Intelligence" must extract 2.0, NOT average (2+10)/2 = 6.0!
+        assert_eq!(
+            extract_mod_value("Regenerate 2 Life per second for every 10 Intelligence"),
+            Some(2.0)
+        );
 
         assert_eq!(
             parse_rate_limit_error("RATE_LIMIT:18:Rate limit Trade 2 (429). Espera 18s."),
