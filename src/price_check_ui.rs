@@ -260,6 +260,49 @@ unsafe fn measure_text_size(hdc: HDC, text: &str) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
+fn fmt_conv_val(v: f64, is_div: bool) -> String {
+    if is_div {
+        if v < 0.05 {
+            format!("{:.2}", v)
+        } else if (v - v.round()).abs() < 0.05 {
+            format!("{:.0}", v.round())
+        } else {
+            format!("{:.1}", v)
+        }
+    } else if v < 1.0 {
+        format!("{:.1}", v)
+    } else {
+        format!("{:.0}", v.round())
+    }
+}
+
+fn format_other_two_currencies(amount: f64, currency: &str, rates: &CurrencyRates) -> String {
+    let ex_per_div = rates.exalted_per_divine.max(1.0);
+    let cha_per_div = rates.chaos_per_divine.max(1.0);
+    let cur = currency.trim().to_ascii_lowercase();
+    let d_lbl = crate::theme::fmt_cur_unit("div");
+    let e_lbl = crate::theme::fmt_cur_unit("ex");
+    let c_lbl = crate::theme::fmt_cur_unit("cha");
+    match cur.as_str() {
+        "divine" | "div" | "d" => {
+            let ex = amount * ex_per_div;
+            let cha = amount * cha_per_div;
+            format!("{} {}, {} {}", fmt_conv_val(cha, false), c_lbl, fmt_conv_val(ex, false), e_lbl)
+        }
+        "exalted" | "ex" | "e" => {
+            let div = amount / ex_per_div;
+            let cha = div * cha_per_div;
+            format!("{} {}, {} {}", fmt_conv_val(div, true), d_lbl, fmt_conv_val(cha, false), c_lbl)
+        }
+        "chaos" | "cha" | "c" => {
+            let div = amount / cha_per_div;
+            let ex = div * ex_per_div;
+            format!("{} {}, {} {}", fmt_conv_val(div, true), d_lbl, fmt_conv_val(ex, false), e_lbl)
+        }
+        _ => "-".to_string(),
+    }
+}
+
 /// Creates the hidden Price Check popup window on the UI thread (called once at startup).
 pub fn create_price_check_window() -> Result<(), String> {
     unsafe {
@@ -1561,11 +1604,11 @@ unsafe fn paint_popup(hwnd: HWND) {
     let hdr_y = res_r.1 + 4;
     SelectObject(hdc, f_small);
     SetTextColor(hdc, rgb(p.text_muted));
-    draw_text(hdc, "Precio", (res_r.0 + 36, hdr_y, res_r.0 + 128, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "iLvL", (res_r.0 + 130, hdr_y, res_r.0 + 172, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Q%", (res_r.0 + 176, hdr_y, res_r.0 + 218, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Cuenta", (res_r.0 + 224, hdr_y, res_r.2 - 92, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Listado", (res_r.2 - 90, hdr_y, res_r.2 - 10, hdr_y + 18), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Precio", (res_r.0 + 36, hdr_y, res_r.0 + 124, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "iLvL", (res_r.0 + 124, hdr_y, res_r.0 + 158, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Q%", (res_r.0 + 158, hdr_y, res_r.0 + 190, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Equiv.", (res_r.0 + 194, hdr_y, res_r.2 - 78, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, "Listado", (res_r.2 - 76, hdr_y, res_r.2 - 10, hdr_y + 18), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
     if let SearchStatus::Done(ref res) = state.search {
         if res.listings.is_empty() {
@@ -1609,21 +1652,22 @@ unsafe fn paint_popup(hwnd: HWND) {
                 } else {
                     format!("{:.1}× {}", lst.price_amount, unit_disp)
                 };
-                draw_text(hdc, &p_str, (res_r.0 + 36, ly, res_r.0 + 128, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &p_str, (res_r.0 + 36, ly, res_r.0 + 124, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
                 SelectObject(hdc, f_small);
                 SetTextColor(hdc, rgb(p.text_soft));
                 let ilvl_s = lst.ilvl.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
-                draw_text(hdc, &ilvl_s, (res_r.0 + 130, ly, res_r.0 + 172, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &ilvl_s, (res_r.0 + 124, ly, res_r.0 + 158, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
                 let q_s = lst.quality.map(|v| format!("{v}%")).unwrap_or_else(|| "-".into());
-                draw_text(hdc, &q_s, (res_r.0 + 176, ly, res_r.0 + 218, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &q_s, (res_r.0 + 158, ly, res_r.0 + 190, ly + row_h - 2), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
-                SetTextColor(hdc, rgb(if lst.is_ange { p.cyan_bright } else { p.text_muted }));
-                draw_text(hdc, &lst.account, (res_r.0 + 224, ly, res_r.2 - 92, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
+                let eq_str = format_other_two_currencies(lst.price_amount, &lst.price_currency, &state.rates);
+                SetTextColor(hdc, rgb(p.text_muted));
+                draw_text(hdc, &eq_str, (res_r.0 + 194, ly, res_r.2 - 78, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0);
 
                 SetTextColor(hdc, rgb(p.text_muted));
-                draw_text(hdc, &format!("hace {}", lst.indexed_ago), (res_r.2 - 90, ly, res_r.2 - 10, ly + row_h - 2), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+                draw_text(hdc, &format!("hace {}", lst.indexed_ago), (res_r.2 - 76, ly, res_r.2 - 10, ly + row_h - 2), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
             }
         }
     } else if matches!(state.search, SearchStatus::Idle) {

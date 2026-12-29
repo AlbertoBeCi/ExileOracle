@@ -1190,7 +1190,15 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
                 continue;
             }
             let val = extract_mod_value(&clean_text);
-            let default_factor = if rarity == ItemRarity::Unique { 1.0 } else { 0.90 };
+            let is_exact_waystone_prop = matches!(
+                template.as_str(),
+                "monster level: #" | "waystone tier: #" | "revives available: #"
+            );
+            let default_factor = if rarity == ItemRarity::Unique || is_exact_waystone_prop {
+                1.0
+            } else {
+                0.90
+            };
             let min_filter = val.map(|v| {
                 if v > 0.0 {
                     (v * default_factor).floor().max(1.0)
@@ -1650,9 +1658,29 @@ impl Trade2StatsDb {
         let is_local = is_local_equipment_class(&item.item_class);
         let is_tablet = item.item_class.to_ascii_lowercase().contains("tablet")
             || item.base_type.to_ascii_lowercase().contains("tablet");
+        let is_waystone = item.item_class.to_ascii_lowercase().contains("waystone")
+            || item.base_type.to_ascii_lowercase().contains("waystone");
         for m in &mut item.mods {
             if m.stat_id.is_some() {
                 continue; // Pseudo stats already have their official GGG ID
+            }
+            if is_waystone {
+                let waystone_override = match m.template.as_str() {
+                    "monster level: #" | "waystone tier: #" => Some("map.map_tier"),
+                    "revives available: #" => Some("map.map_revives"),
+                    "item rarity: #%" => Some("map.map_iir"),
+                    "monster rarity: #%" => Some("map.map_rare_monsters"),
+                    "monster effectiveness: #%" => Some("map.map_magic_monsters"),
+                    "waystone drop chance: #%" => Some("map.map_bonus"),
+                    "pack size: #%" | "monster pack size: #%" | "waystone packsize: #%" => {
+                        Some("map.map_packsize")
+                    }
+                    _ => None,
+                };
+                if let Some(id) = waystone_override {
+                    m.stat_id = Some(id.to_string());
+                    continue;
+                }
             }
             if is_tablet {
                 let tablet_override = match m.template.as_str() {
@@ -1731,6 +1759,8 @@ pub fn item_class_to_trade_category(item_class: &str) -> Option<&'static str> {
         Some("accessory.belt")
     } else if low.contains("jewel") {
         Some("jewel")
+    } else if low.contains("waystone") {
+        Some("map.waystone")
     } else {
         None
     }
@@ -1874,8 +1904,9 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         filters.insert("trade_filters".into(), json!({ "filters": trade_inner }));
     }
 
-    // Stat filters
+    // Stat filters & Waystone map_filters
     let mut stat_filters = Vec::new();
+    let mut map_inner = serde_json::Map::new();
     for m in &item.mods {
         if !m.enabled {
             continue;
@@ -1883,6 +1914,20 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         let Some(ref sid) = m.stat_id else {
             continue;
         };
+        if let Some(field) = sid.strip_prefix("map.") {
+            if let Some(min_v) = m.min_filter {
+                let v = if field == "map_tier"
+                    && m.template.contains("monster level")
+                    && min_v >= 65.0
+                {
+                    (min_v - 64.0).max(1.0)
+                } else {
+                    min_v
+                };
+                map_inner.insert(field.to_string(), json!({ "min": v }));
+            }
+            continue;
+        }
         if let Some(min_v) = m.min_filter {
             stat_filters.push(json!({
                 "id": sid,
@@ -1891,6 +1936,9 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
         } else {
             stat_filters.push(json!({ "id": sid }));
         }
+    }
+    if !map_inner.is_empty() {
+        filters.insert("map_filters".into(), json!({ "filters": map_inner }));
     }
     if let Some(ep) = item.filter_empty_prefixes {
         if ep > 0 {
@@ -3215,6 +3263,42 @@ Every 10 seconds, gain a random non-damaging Shrine buff for 20 seconds";
         let s = serde_json::to_string(&payload).unwrap();
         assert!(s.contains(r#""id":"explicit.stat_2879778895""#));
         assert!(!s.contains(r#"explicit.stat_2879778895","value""#));
+    }
+
+    #[test]
+    fn test_waystone_properties_bind_to_map_filters() {
+        let clip = "\
+Item Class: Waystones
+Rarity: Rare
+Desolate Navigation
+Waystone (Tier 15)
+--------
+Monster Level: 79
+Revives Available: 0 (augmented)
+Item Rarity: +42% (augmented)
+Monster Rarity: +18% (augmented)
+Monster Effectiveness: +29% (augmented)
+Waystone Drop Chance: +100% (augmented)
+--------
+Item Level: 81";
+        let mut item = parse_poe2_clipboard(clip).expect("parsed waystone");
+        let db = Trade2StatsDb::default();
+        db.bind_item_mods(&mut item);
+
+        for m in &mut item.mods {
+            assert!(m.stat_id.is_some(), "waystone mod '{}' should be bindable", m.clean_text);
+            m.enabled = true;
+        }
+
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#""category":{"option":"map.waystone"}"#));
+        assert!(s.contains(r#""map_tier":{"min":15.0}"#));
+        assert!(s.contains(r#""map_revives":{"min":0.0}"#));
+        assert!(s.contains(r#""map_iir":{"min":37.0}"#));
+        assert!(s.contains(r#""map_rare_monsters":{"min":16.0}"#));
+        assert!(s.contains(r#""map_magic_monsters":{"min":26.0}"#));
+        assert!(s.contains(r#""map_bonus":{"min":90.0}"#));
     }
 
     #[test]
