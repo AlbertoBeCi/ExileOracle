@@ -1269,25 +1269,33 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
     let pseudos = compute_pseudo_mods(&mods, rarity);
     let has_pseudo_life = pseudos
         .iter()
-        .any(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_life"));
+        .any(|p| p.enabled && p.stat_id.as_deref() == Some("pseudo.pseudo_total_life"));
     let has_pseudo_ele = pseudos
         .iter()
-        .any(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"));
+        .any(|p| p.enabled && p.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"));
 
     let mut extra_enabled = 0usize;
     for m in &mut mods {
+        let covered_by_pseudo = (has_pseudo_life && m.template == "# to maximum life")
+            || (has_pseudo_ele
+                && (m.template == "#% to fire resistance"
+                    || m.template == "#% to cold resistance"
+                    || m.template == "#% to lightning resistance"
+                    || m.template == "#% to all elemental resistances"
+                    || m.template == "#% to fire and cold resistances"
+                    || m.template == "#% to fire and lightning resistances"
+                    || m.template == "#% to cold and lightning resistances"));
+        if covered_by_pseudo {
+            m.enabled = false;
+            m.is_primary = false;
+            continue;
+        }
         if matches!(rarity, ItemRarity::Normal | ItemRarity::Rare) && m.is_primary {
-            let covered_by_pseudo = (has_pseudo_life && m.template == "# to maximum life")
-                || (has_pseudo_ele
-                    && (m.template.contains("fire resistance")
-                        || m.template.contains("cold resistance")
-                        || m.template.contains("lightning resistance")
-                        || m.template.contains("elemental resistance")));
-            if !covered_by_pseudo && extra_enabled < 2 {
+            if !m.enabled && extra_enabled < 2 {
                 m.enabled = true;
                 extra_enabled += 1;
-            } else if covered_by_pseudo {
-                m.is_primary = false;
+            } else if m.enabled {
+                extra_enabled += 1;
             }
         }
     }
@@ -3316,6 +3324,41 @@ Item Level: 81";
         assert!(s.contains(r#""map_rare_monsters":{"min":16.0}"#));
         assert!(s.contains(r#""map_magic_monsters":{"min":26.0}"#));
         assert!(s.contains(r#""map_bonus":{"min":90.0}"#));
+    }
+
+    #[test]
+    fn test_t1_mods_covered_by_enabled_total_are_not_enabled_by_default() {
+        let clip = "\
+Item Class: Boots
+Rarity: Rare
+Storm Stride
+Steeltoe Boots
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Vigorous\" (Tier: 1) — Life }
++110 to maximum Life
+{ Prefix Modifier \"Cheetah's\" (Tier: 1) — Speed }
+30% increased Movement Speed
+{ Suffix Modifier \"of the Yeti\" (Tier: 1) — Elemental, Cold, Resistance }
++45% to Cold Resistance
+{ Suffix Modifier \"of Bameth\" (Tier: 1) — Chaos, Resistance }
++25% to Chaos Resistance";
+        let item = parse_poe2_clipboard(clip).expect("parsed boots");
+        let tot_life = item.mods.iter().find(|m| m.stat_id.as_deref() == Some("pseudo.pseudo_total_life")).unwrap();
+        let tot_ele = item.mods.iter().find(|m| m.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance")).unwrap();
+        assert!(tot_life.enabled);
+        assert!(tot_ele.enabled);
+
+        let life_mod = item.mods.iter().find(|m| m.template == "# to maximum life").unwrap();
+        let cold_mod = item.mods.iter().find(|m| m.template == "#% to cold resistance").unwrap();
+        let ms_mod = item.mods.iter().find(|m| m.template == "#% increased movement speed").unwrap();
+        let chaos_mod = item.mods.iter().find(|m| m.template == "#% to chaos resistance").unwrap();
+
+        assert!(!life_mod.enabled, "P1 life covered by TOT life must not be enabled");
+        assert!(!cold_mod.enabled, "S1 cold res covered by TOT ele res must not be enabled");
+        assert!(ms_mod.enabled, "P1 movement speed not covered by TOT must be enabled");
+        assert!(chaos_mod.enabled, "S1 chaos res (TOT chaos is disabled) must be enabled");
     }
 
     #[test]
