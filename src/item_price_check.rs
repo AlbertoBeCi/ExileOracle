@@ -127,6 +127,31 @@ impl CorruptedFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentifiedFilter {
+    Any,
+    Unidentified,
+    Identified,
+}
+
+impl IdentifiedFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Unidentified => Self::Identified,
+            Self::Identified => Self::Any,
+            Self::Any => Self::Unidentified,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unidentified => "Sin identificar",
+            Self::Identified => "Identificado",
+            Self::Any => "Id.: Cualq.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RarityFilter {
     Any,
     Normal,
@@ -409,6 +434,7 @@ pub struct ParsedItem {
     pub filter_evasion: bool,
     pub filter_es: bool,
     pub filter_corrupted: CorruptedFilter,
+    pub filter_identified: IdentifiedFilter,
     pub filter_rarity: RarityFilter,
     pub filter_mutated: bool,
     pub open_prefixes: Option<u32>,
@@ -1361,6 +1387,11 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         } else {
             CorruptedFilter::Any
         },
+        filter_identified: if unidentified {
+            IdentifiedFilter::Unidentified
+        } else {
+            IdentifiedFilter::Any
+        },
         filter_rarity: RarityFilter::from_item_rarity(rarity),
         filter_mutated: mutated,
         open_prefixes,
@@ -1783,8 +1814,14 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
 
     // Misc filters (Identified, Corrupted, Cultivated Vaal Unique)
     let mut misc_inner = serde_json::Map::new();
-    if item.unidentified {
-        misc_inner.insert("identified".into(), json!({ "option": "false" }));
+    match item.filter_identified {
+        IdentifiedFilter::Unidentified => {
+            misc_inner.insert("identified".into(), json!({ "option": "false" }));
+        }
+        IdentifiedFilter::Identified => {
+            misc_inner.insert("identified".into(), json!({ "option": "true" }));
+        }
+        IdentifiedFilter::Any => {}
     }
     match item.filter_corrupted {
         CorruptedFilter::Yes => {
@@ -3072,14 +3109,29 @@ Armour: 80
 Item Level: 75
 --------
 Unidentified";
-        let unid = parse_poe2_clipboard(unid_clip).expect("parsed unid unique");
+        let mut unid = parse_poe2_clipboard(unid_clip).expect("parsed unid unique");
         assert!(unid.unidentified);
+        assert_eq!(unid.filter_identified, IdentifiedFilter::Unidentified);
         let p_unid = build_item_search_payload(&unid, SearchOptions::default());
         let s_unid = serde_json::to_string(&p_unid).unwrap();
         assert!(!s_unid.contains(r#""name":"#), "must not send name for unidentified: {s_unid}");
         assert!(s_unid.contains(r#""type":"Moulded Mitts""#));
         assert!(s_unid.contains(r#""identified":{"option":"false"}"#));
         assert!(s_unid.contains(r#""rarity":{"option":"unique"}"#));
+
+        // Switching the unidentified chip to Identified searches identified items on the same base
+        unid.filter_identified = unid.filter_identified.next();
+        assert_eq!(unid.filter_identified, IdentifiedFilter::Identified);
+        let s_id = serde_json::to_string(&build_item_search_payload(&unid, SearchOptions::default())).unwrap();
+        assert!(!s_id.contains(r#""name":"#));
+        assert!(s_id.contains(r#""type":"Moulded Mitts""#));
+        assert!(s_id.contains(r#""identified":{"option":"true"}"#));
+
+        // Cycling again to Any omits the identified filter
+        unid.filter_identified = unid.filter_identified.next();
+        assert_eq!(unid.filter_identified, IdentifiedFilter::Any);
+        let s_any = serde_json::to_string(&build_item_search_payload(&unid, SearchOptions::default())).unwrap();
+        assert!(!s_any.contains(r#""identified":"#));
 
         let cult_clip = "\
 Item Class: Gloves

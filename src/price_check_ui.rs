@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
     InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD,
     FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
     TRANSPARENT,
 };
@@ -118,6 +118,7 @@ enum HitAction {
     ToggleEs,
     ToggleDps,
     CycleCorrupted,
+    CycleIdentified,
     CycleRarity,
     ToggleMutated,
     CycleEmptyPrefixes,
@@ -238,6 +239,25 @@ unsafe fn draw_text(hdc: HDC, text: &str, r: (i32, i32, i32, i32), flags: u32) {
         &mut rc,
         windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(flags | DT_NOPREFIX.0),
     );
+}
+
+unsafe fn measure_text_size(hdc: HDC, text: &str) -> (i32, i32) {
+    let mut w = wide(text);
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    DrawTextW(
+        hdc,
+        &mut w,
+        &mut rc,
+        windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
+            DT_CALCRECT.0 | DT_SINGLELINE.0 | DT_NOPREFIX.0,
+        ),
+    );
+    (rc.right - rc.left, rc.bottom - rc.top)
 }
 
 /// Creates the hidden Price Check popup window on the UI thread (called once at startup).
@@ -982,6 +1002,13 @@ unsafe fn paint_popup(hwnd: HWND) {
         item.filter_corrupted != crate::item_price_check::CorruptedFilter::Any,
         HitAction::CycleCorrupted,
     ));
+    if item.unidentified {
+        prop_pills.push((
+            item.filter_identified.label().into(),
+            item.filter_identified != crate::item_price_check::IdentifiedFilter::Any,
+            HitAction::CycleIdentified,
+        ));
+    }
     if matches!(
         item.rarity,
         ItemRarity::Normal | ItemRarity::Magic | ItemRarity::Rare
@@ -1031,15 +1058,20 @@ unsafe fn paint_popup(hwnd: HWND) {
         ));
     }
 
+    SelectObject(hdc, f_small);
     let mut px = 14;
     let mut py = y;
+    let mut row_h = 22;
     for (label, active, act) in prop_pills {
-        let pw = (label.chars().count() as i32 * 6 + 18).clamp(58, 126);
+        let (tw, th) = measure_text_size(hdc, &label);
+        let pill_h = (th + 8).max(22);
+        row_h = row_h.max(pill_h);
+        let pw = (tw + 16).clamp(52, cw - 28);
         if px + pw > cw - 14 {
             px = 14;
-            py += 26;
+            py += row_h + 4;
         }
-        let r = (px, py, px + pw, py + 22);
+        let r = (px, py, px + pw, py + pill_h);
         let is_h = hover == Some(act);
         let is_corr_yes = (act == HitAction::CycleCorrupted
             && item.filter_corrupted == crate::item_price_check::CorruptedFilter::Yes)
@@ -1076,7 +1108,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         hits.push((r, act));
         px += pw + 5;
     }
-    y = py + 28;
+    y = py + row_h + 6;
 
     // Interactive Mod checkboxes card (with P2/S3/TOT/ENC/SKL/VAL badges & scrollable wheel)
     let mod_rows_vis = item.mods.len().clamp(1, MAX_VISIBLE_MODS) as i32;
@@ -2209,6 +2241,11 @@ unsafe fn execute_hit_action(hwnd: HWND, action: HitAction, from_gamepad: bool) 
                                 HitAction::CycleCorrupted => {
                                     if let Some(ref mut it) = st.item {
                                         it.filter_corrupted = it.filter_corrupted.next();
+                                    }
+                                }
+                                HitAction::CycleIdentified => {
+                                    if let Some(ref mut it) = st.item {
+                                        it.filter_identified = it.filter_identified.next();
                                     }
                                 }
                                 HitAction::CycleRarity => {
