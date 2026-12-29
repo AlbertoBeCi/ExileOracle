@@ -173,7 +173,38 @@ pub const PALETTE_CYBER_NEON: ThemePalette = ThemePalette {
     red: (255, 64, 175),
 };
 
-pub const FONT_FAMILIES: [&str; 4] = ["Segoe UI", "Bahnschrift", "Consolas", "Georgia"];
+pub const FONT_FAMILIES: [&str; 5] = [
+    "Segoe UI",
+    "Bahnschrift",
+    "Consolas",
+    "Georgia",
+    "Enigmatic Unicode",
+];
+
+pub fn font_display_name(family: &str) -> &str {
+    if family.eq_ignore_ascii_case("Enigmatic Unicode") {
+        "Enigmatic"
+    } else {
+        family
+    }
+}
+
+pub fn register_bundled_fonts() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        const ENIGMATIC_TTF: &[u8] = include_bytes!("../assets/EnigmaU_2.TTF");
+        let mut count: u32 = 0;
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::AddFontMemResourceEx(
+                ENIGMATIC_TTF.as_ptr() as *const std::ffi::c_void,
+                ENIGMATIC_TTF.len() as u32,
+                None,
+                &mut count,
+            );
+        }
+    });
+}
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_FONT_IDX: AtomicU8 = AtomicU8::new(0);
@@ -265,9 +296,14 @@ pub fn set_active_theme_by_name(name: &str) {
 }
 
 pub fn set_font_settings(family: &str, bold: bool, size_delta: i32) {
+    let norm = if family.trim().eq_ignore_ascii_case("Enigmatic") {
+        "Enigmatic Unicode"
+    } else {
+        family.trim()
+    };
     let idx = FONT_FAMILIES
         .iter()
-        .position(|f| f.eq_ignore_ascii_case(family.trim()))
+        .position(|f| f.eq_ignore_ascii_case(norm))
         .unwrap_or(0) as u8;
     ACTIVE_FONT_IDX.store(idx, Ordering::Relaxed);
     ACTIVE_FONT_BOLD.store(bold, Ordering::Relaxed);

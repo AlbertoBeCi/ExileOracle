@@ -165,12 +165,13 @@ const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (372, 478, 500, 524); // ID 81
 const BTN_THEME_EMBER: (i32, i32, i32, i32) = (508, 478, 636, 524); // ID 89
 const BTN_THEME_CYBER: (i32, i32, i32, i32) = (644, 478, 772, 524); // ID 90
 const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (784, 478, 988, 524); // ID 88
-const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 4] = [
-    (236, 558, 326, 588),
-    (332, 558, 434, 588),
-    (440, 558, 530, 588),
-    (536, 558, 622, 588),
-]; // IDs 82..=85
+const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 5] = [
+    (236, 558, 308, 588),
+    (312, 558, 392, 588),
+    (396, 558, 468, 588),
+    (472, 558, 540, 588),
+    (544, 558, 622, 588),
+]; // IDs 82..=85, 91
 const BTN_FONT_BOLD: (i32, i32, i32, i32) = (634, 558, 748, 588); // ID 86
 const FONT_SLIDER_RECT: (i32, i32, i32, i32) = (760, 554, 988, 590); // ID 87
 
@@ -505,7 +506,7 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             for (fi, &fr) in FONT_FAMILY_RECTS.iter().enumerate() {
                 if in_rect(x, y, fr) {
-                    return Some(82 + fi);
+                    return Some(if fi == 4 { 91 } else { 82 + fi });
                 }
             }
             if in_rect(x, y, BTN_FONT_BOLD) {
@@ -906,9 +907,10 @@ unsafe extern "system" fn gui_wnd_proc(
                                 );
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
-                            82..=85 => {
+                            82..=85 | 91 => {
                                 cancel_capture_if_active();
-                                let fam = crate::theme::FONT_FAMILIES[id - 82];
+                                let fi = if id == 91 { 4 } else { id - 82 };
+                                let fam = crate::theme::FONT_FAMILIES[fi];
                                 let bold = crate::theme::active_font_bold();
                                 let delta = crate::theme::active_font_delta();
                                 crate::theme::set_font_settings(fam, bold, delta);
@@ -921,7 +923,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Ready,
-                                    format!("Fuente cambiada a {fam}"),
+                                    format!("Fuente cambiada a {}", crate::theme::font_display_name(fam)),
                                     None,
                                 );
                                 let _ = InvalidateRect(hwnd, None, false);
@@ -2336,7 +2338,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                 for (fi, &fam) in crate::theme::FONT_FAMILIES.iter().enumerate() {
                     let r = FONT_FAMILY_RECTS[fi];
                     let is_sel = cur_fam.eq_ignore_ascii_case(fam);
-                    let is_hov = hover == Some(82 + fi);
+                    let hit_id = if fi == 4 { 91 } else { 82 + fi };
+                    let is_hov = hover == Some(hit_id);
                     draw_round_box(
                         hdc,
                         r.0,
@@ -2349,7 +2352,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                     );
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(if is_sel { C_CYAN_BRIGHT } else { C_TEXT_SOFT }));
-                    draw_text_centered(hdc, fam, r.0 + 2, r.1, r.2 - 2, r.3);
+                    draw_text_centered(
+                        hdc,
+                        crate::theme::font_display_name(fam),
+                        r.0 + 2,
+                        r.1,
+                        r.2 - 2,
+                        r.3,
+                    );
                 }
 
                 // Bold toggle pill
