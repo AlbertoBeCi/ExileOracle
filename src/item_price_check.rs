@@ -1444,12 +1444,17 @@ pub fn lookup_local_price(item: &ParsedItem, db: &PriceDb) -> Option<LocalPriceM
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StatsCacheFile {
     updated_at_unix: u64,
+    #[serde(default)]
+    cache_version: u32,
     by_group_template: HashMap<String, String>,
+    #[serde(default)]
+    no_value_stats: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Trade2StatsDb {
     by_group_template: HashMap<String, String>,
+    no_value_stats: std::collections::HashSet<String>,
 }
 
 fn stats_cache_path() -> PathBuf {
@@ -1495,11 +1500,13 @@ impl Trade2StatsDb {
         if path.exists() {
             if let Ok(raw) = fs::read_to_string(&path) {
                 if let Ok(file) = serde_json::from_str::<StatsCacheFile>(&raw) {
-                    if now_unix().saturating_sub(file.updated_at_unix) < STATS_CACHE_TTL_SECS
+                    if file.cache_version >= 2
+                        && now_unix().saturating_sub(file.updated_at_unix) < STATS_CACHE_TTL_SECS
                         && !file.by_group_template.is_empty()
                     {
                         return Self {
                             by_group_template: file.by_group_template,
+                            no_value_stats: file.no_value_stats,
                         };
                     }
                 }
@@ -1527,6 +1534,7 @@ impl Trade2StatsDb {
         }
         let body: Value = resp.json().map_err(|e| format!("JSON stats: {e}"))?;
         let mut map = HashMap::new();
+        let mut no_val = std::collections::HashSet::new();
         if let Some(groups) = body.get("result").and_then(|v| v.as_array()) {
             for g in groups {
                 let gid = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -1538,6 +1546,9 @@ impl Trade2StatsDb {
                         let Some(text) = e.get("text").and_then(|v| v.as_str()) else {
                             continue;
                         };
+                        if !text.contains('#') {
+                            no_val.insert(id.to_string());
+                        }
                         let norm = normalize_mod_template(text);
                         let key = format!("{gid}|{norm}");
                         map.entry(key).or_insert_with(|| id.to_string());
@@ -1556,13 +1567,16 @@ impl Trade2StatsDb {
         }
         let cache = StatsCacheFile {
             updated_at_unix: now_unix(),
+            cache_version: 2,
             by_group_template: map.clone(),
+            no_value_stats: no_val.clone(),
         };
         if let Ok(json_str) = serde_json::to_string(&cache) {
             let _ = fs::write(stats_cache_path(), json_str);
         }
         Ok(Self {
             by_group_template: map,
+            no_value_stats: no_val,
         })
     }
 
@@ -1659,7 +1673,15 @@ impl Trade2StatsDb {
                 }
             }
             m.stat_id = self.resolve_mod(m.kind, &m.template, is_local);
-            if m.stat_id.is_none() {
+            if let Some(ref sid) = m.stat_id {
+                if self.no_value_stats.contains(sid)
+                    || m.template
+                        == "every # seconds, gain a random non-damaging shrine buff for # seconds"
+                {
+                    m.value = None;
+                    m.min_filter = None;
+                }
+            } else {
                 m.enabled = false;
             }
         }
@@ -3158,6 +3180,44 @@ Corrupted";
     }
 
     #[test]
+    fn test_hammer_of_faith_fixed_shrine_mod_has_no_min_filter() {
+        let clip = "\
+Item Class: Two Hand Maces
+Rarity: Unique
+The Hammer of Faith
+Giant Maul
+--------
+Item Level: 79
+--------
+316% increased Physical Damage
+10% reduced Attack Speed
++10% to all Elemental Resistances
+50% increased Mana Regeneration Rate
+Every 10 seconds, gain a random non-damaging Shrine buff for 20 seconds";
+        let mut item = parse_poe2_clipboard(clip).expect("parsed hammer");
+        let mut db = Trade2StatsDb::default();
+        db.by_group_template.insert(
+            "explicit|every # seconds, gain a random non-damaging shrine buff for # seconds".into(),
+            "explicit.stat_2879778895".into(),
+        );
+        db.no_value_stats.insert("explicit.stat_2879778895".into());
+        db.bind_item_mods(&mut item);
+
+        let shrine = item
+            .mods
+            .iter()
+            .find(|m| m.stat_id.as_deref() == Some("explicit.stat_2879778895"))
+            .expect("shrine mod bound");
+        assert_eq!(shrine.min_filter, None);
+        assert_eq!(shrine.value, None);
+
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#""id":"explicit.stat_2879778895""#));
+        assert!(!s.contains(r#"explicit.stat_2879778895","value""#));
+    }
+
+    #[test]
     fn test_local_vs_global_armour_stat_resolution() {
         let mut map = HashMap::new();
         map.insert(
@@ -3170,6 +3230,7 @@ Corrupted";
         );
         let sdb = Trade2StatsDb {
             by_group_template: map,
+            ..Default::default()
         };
         assert_eq!(
             sdb.resolve_mod(ModKind::Explicit, "#% increased armour", true).as_deref(),
@@ -3302,6 +3363,7 @@ Has 2 Charm Slots";
         );
         let sdb = Trade2StatsDb {
             by_group_template: map,
+            ..Default::default()
         };
 
         let mut item = parse_poe2_clipboard(clip).expect("parsed normal belt");

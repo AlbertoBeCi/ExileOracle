@@ -930,16 +930,6 @@ unsafe fn paint_popup(hwnd: HWND) {
     if let Some(ref lp) = state.local_price {
         let banner_r = (14, y, cw - 14, y + 30);
         draw_round(hdc, banner_r, 6, p.gold_fill, p.gold);
-        SelectObject(hdc, f_small);
-        SetTextColor(hdc, rgb(p.gold_bright));
-        draw_text(
-            hdc,
-            "poe.ninja (instantáneo)",
-            (banner_r.0 + 10, banner_r.1, banner_r.0 + 150, banner_r.3),
-            DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-        );
-        SelectObject(hdc, f_sub);
-        SetTextColor(hdc, rgb(p.text));
         let qty = item.stack_size.max(1) as f64;
         let price_str = if item.stack_size > 1 {
             format!(
@@ -950,11 +940,31 @@ unsafe fn paint_popup(hwnd: HWND) {
         } else {
             format_div_ex_cha(lp.div, lp.ex, lp.cha)
         };
+        SelectObject(hdc, f_sub);
+        let (price_w, _) = measure_text_size(hdc, &price_str);
+        SelectObject(hdc, f_small);
+        let mut ninja_lbl = "poe.ninja (instantáneo)";
+        let (mut ninja_w, _) = measure_text_size(hdc, ninja_lbl);
+        let inner_w = (banner_r.2 - banner_r.0) - 20;
+        if ninja_w + price_w + 12 > inner_w {
+            ninja_lbl = "poe.ninja";
+            ninja_w = measure_text_size(hdc, ninja_lbl).0;
+        }
+        let split_x = (banner_r.0 + 10 + ninja_w + 6).min(banner_r.2 - 10 - price_w.min(inner_w / 2));
+        SetTextColor(hdc, rgb(p.gold_bright));
+        draw_text(
+            hdc,
+            ninja_lbl,
+            (banner_r.0 + 10, banner_r.1, split_x, banner_r.3),
+            DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
+        SelectObject(hdc, f_sub);
+        SetTextColor(hdc, rgb(p.text));
         draw_text(
             hdc,
             &price_str,
-            (banner_r.0 + 150, banner_r.1, banner_r.2 - 10, banner_r.3),
-            DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+            (split_x + 4, banner_r.1, banner_r.2 - 10, banner_r.3),
+            DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
         );
         y += 36;
     }
@@ -1260,17 +1270,37 @@ unsafe fn paint_popup(hwnd: HWND) {
     y += mod_card_h + 6;
 
     // 3 Quick Presets row: Precio rápido | Coincidencia exacta | Amplio (-10%)
-    let preset_w = (cw - 28 - 12) / 3;
-    for (pi, (preset, label)) in [
+    let preset_defs = [
         (SearchPreset::QuickPrice, "◆ Precio rápido"),
         (SearchPreset::ExactMatch, "◆ Coincidencia exacta"),
         (SearchPreset::Broad10, "◆ Amplio (-10%)"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let rx = 14 + pi as i32 * (preset_w + 6);
-        let r = (rx, y, rx + preset_w, y + 24);
+    ];
+    SelectObject(hdc, f_small);
+    let avail_pre_w = cw - 28 - 12;
+    let raw_ws: [i32; 3] = [
+        measure_text_size(hdc, preset_defs[0].1).0 + 14,
+        measure_text_size(hdc, preset_defs[1].1).0 + 14,
+        measure_text_size(hdc, preset_defs[2].1).0 + 14,
+    ];
+    let sum_w: i32 = raw_ws.iter().sum();
+    let mut pre_ws = [0i32; 3];
+    if sum_w <= avail_pre_w {
+        let extra = (avail_pre_w - sum_w) / 3;
+        for i in 0..3 {
+            pre_ws[i] = raw_ws[i] + extra;
+        }
+        pre_ws[2] += avail_pre_w - pre_ws.iter().sum::<i32>();
+    } else {
+        for i in 0..3 {
+            pre_ws[i] = (raw_ws[i] * avail_pre_w) / sum_w.max(1);
+        }
+        pre_ws[2] += avail_pre_w - pre_ws.iter().sum::<i32>();
+    }
+    let mut rx = 14;
+    for (pi, (preset, label)) in preset_defs.iter().enumerate() {
+        let pw = pre_ws[pi];
+        let r = (rx, y, rx + pw, y + 24);
+        rx += pw + 6;
         let is_sel = state.active_preset == *preset;
         let is_h = hover == Some(HitAction::Preset(*preset));
         draw_round(
@@ -1282,7 +1312,12 @@ unsafe fn paint_popup(hwnd: HWND) {
         );
         SelectObject(hdc, f_small);
         SetTextColor(hdc, rgb(if is_sel { p.gold_bright } else { p.text_soft }));
-        draw_text(hdc, label, r, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+        draw_text(
+            hdc,
+            label,
+            (r.0 + 4, r.1, r.2 - 4, r.3),
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
         hits.push((r, HitAction::Preset(*preset)));
     }
     y += 30;
