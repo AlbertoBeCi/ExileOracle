@@ -1486,9 +1486,8 @@ unsafe fn paint_popup(hwnd: HWND) {
         }
     }
 
-    // Results table card (leaving bottom room for "Por qué no vale más" critique box)
-    let why_h = 46 + f_delta * 4;
-    let res_r = (14, y, cw - 14, ch - why_h - 16);
+    // Results table card
+    let res_r = (14, y, cw - 14, ch - 14);
     draw_round(hdc, res_r, 8, p.card, p.border_subtle);
 
     // Table column headers
@@ -1617,26 +1616,6 @@ unsafe fn paint_popup(hwnd: HWND) {
             );
         }
     }
-
-    // "Por qué no vale más" critique card at the bottom
-    let why_r = (14, ch - why_h - 10, cw - 14, ch - 10);
-    draw_round(hdc, why_r, 7, p.row_alt, p.border);
-    let why_txt = match &state.search {
-        SearchStatus::Done(res) => res
-            .estimate
-            .as_ref()
-            .map(|e| e.why_not_more.clone())
-            .unwrap_or_else(|| "Sin análisis disponible hasta encontrar comparables.".into()),
-        _ => "Arrastra desde la barra superior para mover · Esc para cerrar".into(),
-    };
-    SelectObject(hdc, f_small);
-    SetTextColor(hdc, rgb(p.text_soft));
-    draw_text(
-        hdc,
-        &why_txt,
-        (why_r.0 + 10, why_r.1 + 5, why_r.2 - 10, why_r.3 - 4),
-        DT_LEFT.0 | DT_WORDBREAK.0,
-    );
 
     // Floating dropdown menu overlay (drawn LAST so it sits cleanly on top of the table!)
     if state.open_dd != OpenDropdown::None {

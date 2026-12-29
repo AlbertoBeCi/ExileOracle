@@ -139,8 +139,8 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
 
 // Top-right primary action button (Precios/Act. moved to Ajustes -> Actualizar)
 const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (804, 16, 1008, 50); // ID 0
-const BTN_REFRESH: (i32, i32, i32, i32) = (736, 368, 988, 400); // ID 1 (in Ajustes)
-const BTN_UPDATE: (i32, i32, i32, i32) = (736, 412, 988, 444); // ID 2 (in Ajustes)
+const BTN_REFRESH: (i32, i32, i32, i32) = (736, 330, 988, 360); // ID 1 (in Ajustes)
+const BTN_UPDATE: (i32, i32, i32, i32) = (736, 372, 988, 402); // ID 2 (in Ajustes)
 
 // Stash view interactive rects
 const BTN_RESET_DAY: (i32, i32, i32, i32) = (758, 294, 828, 326); // ID 31
@@ -152,27 +152,27 @@ const SORT_VAL_RECT: (i32, i32, i32, i32) = (734, 368, 992, 392); // ID 52
 
 // Settings view interactive rects
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
-    (612, 136, 804, 168),
-    (612, 178, 804, 210),
-    (612, 220, 804, 252),
-    (612, 262, 804, 294),
+    (612, 120, 804, 150),
+    (612, 158, 804, 188),
+    (612, 196, 804, 226),
+    (612, 234, 804, 264),
 ]; // IDs 10..=13
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 262, 968, 294); // ID 20
-const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 368, 720, 400); // ID 40
-const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 412, 720, 444); // ID 41
-const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 524, 380, 574); // ID 80
-const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (386, 524, 530, 574); // ID 81
-const BTN_THEME_EMBER: (i32, i32, i32, i32) = (536, 524, 680, 574); // ID 89
-const BTN_THEME_CYBER: (i32, i32, i32, i32) = (686, 524, 830, 574); // ID 90
-const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (842, 524, 988, 574); // ID 88
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 234, 968, 264); // ID 20
+const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 330, 720, 360); // ID 40
+const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 372, 720, 402); // ID 41
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 478, 364, 524); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (372, 478, 500, 524); // ID 81
+const BTN_THEME_EMBER: (i32, i32, i32, i32) = (508, 478, 636, 524); // ID 89
+const BTN_THEME_CYBER: (i32, i32, i32, i32) = (644, 478, 772, 524); // ID 90
+const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (784, 478, 988, 524); // ID 88
 const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 4] = [
-    (236, 610, 326, 640),
-    (332, 610, 434, 640),
-    (440, 610, 530, 640),
-    (536, 610, 622, 640),
+    (236, 558, 326, 588),
+    (332, 558, 434, 588),
+    (440, 558, 530, 588),
+    (536, 558, 622, 588),
 ]; // IDs 82..=85
-const BTN_FONT_BOLD: (i32, i32, i32, i32) = (634, 610, 748, 640); // ID 86
-const FONT_SLIDER_RECT: (i32, i32, i32, i32) = (760, 606, 988, 642); // ID 87
+const BTN_FONT_BOLD: (i32, i32, i32, i32) = (634, 558, 748, 588); // ID 86
+const FONT_SLIDER_RECT: (i32, i32, i32, i32) = (760, 554, 988, 590); // ID 87
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF((c.0 as u32) | ((c.1 as u32) << 8) | ((c.2 as u32) << 16))
@@ -2121,11 +2121,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
 
                 // Hotkeys card
-                draw_round_box(hdc, SIDEBAR_W + 24, 86, 1008, 314, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 76, 1008, 280, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)", SIDEBAR_W + 44, 98, 980, 120);
-                draw_hline(hdc, SIDEBAR_W + 44, 988, 126, C_BORDER_SUBTLE, 1);
+                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)", SIDEBAR_W + 44, 86, 980, 106);
+                draw_hline(hdc, SIDEBAR_W + 44, 988, 112, C_BORDER_SUBTLE, 1);
 
                 for (slot, (title, key_str)) in [
                     ("Escanear / valorar (modo activo)", &hk.scan),
@@ -2169,12 +2169,12 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
 
                 // Account & excluded tabs card
-                draw_round_box(hdc, SIDEBAR_W + 24, 326, 1008, 486, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 290, 1008, 438, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 338, 720, 358);
+                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 300, 720, 320);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Actualizar", 736, 338, 988, 358);
+                draw_text_line(hdc, "Actualizar", 736, 300, 988, 320);
 
                 for (id, rect, lbl) in [
                     (1usize, BTN_REFRESH, format!("Actualizar precios ({})", hk.refresh)),
@@ -2227,13 +2227,13 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 454, 980, 476);
+                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 410, 980, 430);
 
                 // Theme & Typography card
-                draw_round_box(hdc, SIDEBAR_W + 24, 492, 1008, 656, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 446, 1008, 608, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, "Tema visual y tipografía", SIDEBAR_W + 44, 500, 980, 520);
+                draw_text_line(hdc, "Tema visual, divisas y tipografía", SIDEBAR_W + 44, 454, 980, 474);
 
                 let active_theme = crate::theme::active_theme_id();
                 for (btn_id, tid, rect, title, subtitle, sw1, sw2, sw3) in [
@@ -2291,16 +2291,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                         if is_sel { C_GOLD } else if is_hov { C_CYAN } else { C_BORDER },
                     );
                     for (si, sw) in [sw1, sw2, sw3].iter().enumerate() {
-                        let sx = rect.0 + 10 + si as i32 * 13;
-                        let sy = rect.1 + 32;
+                        let sx = (rect.0 + rect.2) / 2 - 20 + si as i32 * 15;
+                        let sy = rect.1 + 27;
                         draw_round_box(hdc, sx, sy, sx + 10, sy + 10, 5, *sw, C_BORDER);
                     }
                     SelectObject(hdc, font_bold);
                     SetTextColor(hdc, rgb(if is_sel { C_GOLD_BRIGHT } else { C_TEXT }));
-                    draw_text_line(hdc, title, rect.0 + 10, rect.1 + 4, rect.2 - 8, rect.1 + 22);
-                    SelectObject(hdc, font_small);
-                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, subtitle, rect.0 + 52, rect.1 + 26, rect.2 - 6, rect.3 - 4);
+                    draw_text_centered(hdc, title, rect.0 + 4, rect.1 + 4, rect.2 - 4, rect.1 + 23);
+                    let _ = subtitle;
                 }
 
                 // Currency format selector dropdown pill
@@ -2318,10 +2316,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 );
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Divisas ▾", BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 4, BTN_CURRENCY_FMT.2 - 10, BTN_CURRENCY_FMT.1 + 22);
+                draw_text_line(hdc, "Divisas ▾", BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 3, BTN_CURRENCY_FMT.2 - 10, BTN_CURRENCY_FMT.1 + 20);
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, cur_fmt.ui_label(), BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 24, BTN_CURRENCY_FMT.2 - 8, BTN_CURRENCY_FMT.3 - 4);
+                draw_text_line(hdc, cur_fmt.ui_label(), BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 21, BTN_CURRENCY_FMT.2 - 8, BTN_CURRENCY_FMT.3 - 3);
 
                 // Typography row labels
                 let cur_fam = crate::theme::active_font_family();
@@ -2329,10 +2327,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let cur_delta = crate::theme::active_font_delta();
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Fuente", 236, 586, 400, 606);
-                draw_text_line(hdc, "Estilo", 634, 586, 740, 606);
+                draw_text_line(hdc, "Fuente", 236, 534, 400, 554);
+                draw_text_line(hdc, "Estilo", 634, 534, 740, 554);
                 let pct = 100 + cur_delta * 7;
-                draw_text_line(hdc, &format!("Tamaño ({pct}%)"), 760, 586, 988, 606);
+                draw_text_line(hdc, &format!("Tamaño ({pct}%)"), 760, 534, 988, 554);
 
                 // Font family buttons
                 for (fi, &fam) in crate::theme::FONT_FAMILIES.iter().enumerate() {
