@@ -306,7 +306,15 @@ pub fn merge_panels(p1: Option<DetectedPanel>, p2: Option<DetectedPanel>) -> Opt
                 r.is_best = false;
             }
             for r1 in a.rows {
-                let exists = merged.iter().any(|r2| (r2.y - r1.y).abs() <= 16);
+                let c1 = r1.y + r1.height / 2;
+                let exists = merged.iter().any(|r2| {
+                    let c2 = r2.y + r2.height / 2;
+                    let tol = r1.height.max(r2.height).max(36);
+                    let same_item = r2.item_name == r1.item_name && r2.quantity == r1.quantity;
+                    (c2 - c1).abs() <= tol
+                        || (r2.y - r1.y).abs() <= 36
+                        || (same_item && (c2 - c1).abs() <= 95)
+                });
                 if !exists {
                     let mut r = r1;
                     r.is_best = false;
@@ -561,6 +569,30 @@ mod tests {
         assert!(panel.rows[1].is_best);
         assert!(!panel.rows[0].is_best);
         assert_eq!(panel.rows[2].quantity, 2);
+    }
+
+    #[test]
+    fn test_merge_panels_deduplicates_shifted_ocr_passes() {
+        let db = sample_db();
+        let p1 = detect_panel(
+            &[
+                OcrLine { text: "Runeshape Combinations".into(), x: 200, y: 120, width: 300, height: 30 },
+                OcrLine { text: "3x Orb of Alchemy".into(), x: 350, y: 200, width: 220, height: 26 },
+                OcrLine { text: "1x Regal Orb".into(), x: 350, y: 280, width: 220, height: 26 },
+            ],
+            &db,
+        );
+        // Simulate Pass 2 (2x upscale) with a 20px Y offset on the same rows
+        let p2 = detect_panel(
+            &[
+                OcrLine { text: "Runeshape Combinations".into(), x: 200, y: 120, width: 300, height: 30 },
+                OcrLine { text: "3x Orb of Alchemy".into(), x: 350, y: 220, width: 220, height: 26 },
+                OcrLine { text: "1x Regal Orb".into(), x: 350, y: 300, width: 220, height: 26 },
+            ],
+            &db,
+        );
+        let merged = merge_panels(p1, p2).expect("merged");
+        assert_eq!(merged.rows.len(), 2, "must not duplicate rows shifted by 20px");
     }
 
     #[test]
