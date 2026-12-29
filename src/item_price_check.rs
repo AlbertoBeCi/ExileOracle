@@ -1599,9 +1599,29 @@ impl Trade2StatsDb {
 
     pub fn bind_item_mods(&self, item: &mut ParsedItem) {
         let is_local = is_local_equipment_class(&item.item_class);
+        let is_tablet = item.item_class.to_ascii_lowercase().contains("tablet")
+            || item.base_type.to_ascii_lowercase().contains("tablet");
         for m in &mut item.mods {
             if m.stat_id.is_some() {
                 continue; // Pseudo stats already have their official GGG ID
+            }
+            if is_tablet {
+                let tablet_override = match m.template.as_str() {
+                    "map contains # additional strongboxes"
+                    | "map contains an additional strongbox" => Some("explicit.stat_3040603554"),
+                    "map contains # additional shrines"
+                    | "map contains an additional shrine" => Some("explicit.stat_3042527515"),
+                    "map contains # additional essences"
+                    | "map contains an additional essence" => Some("explicit.stat_2162684861"),
+                    "map contains # additional azmeri spirits"
+                    | "map contains # additional azmeri spirit"
+                    | "map contains an additional azmeri spirit" => Some("explicit.stat_775597083"),
+                    _ => None,
+                };
+                if let Some(id) = tablet_override {
+                    m.stat_id = Some(id.to_string());
+                    continue;
+                }
             }
             m.stat_id = self.resolve_mod(m.kind, &m.template, is_local);
             if m.stat_id.is_none() {
@@ -3588,5 +3608,12 @@ Map contains 2 additional Strongboxes — Unscalable Value";
             sdb.resolve_mod(ModKind::Implicit, "adds ritual altars to a map", false).as_deref(),
             Some("implicit.stat_3166002380")
         );
+
+        let sb = item
+            .mods
+            .iter()
+            .find(|m| m.template == "map contains # additional strongboxes")
+            .expect("strongboxes mod");
+        assert_eq!(sb.stat_id.as_deref(), Some("explicit.stat_3040603554"));
     }
 }
