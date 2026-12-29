@@ -235,6 +235,7 @@ fn main() {
     let shared_db = Arc::new(RwLock::new(db));
     theme::set_active_theme_by_name(&cfg.theme);
     theme::set_font_settings(&cfg.font_family, cfg.font_bold, cfg.font_size_delta);
+    theme::set_currency_format_by_name(&cfg.currency_format);
     let force_scan_flag = Arc::new(AtomicBool::new(false));
     let force_scan_all_flag = Arc::new(AtomicBool::new(false));
     let force_refresh_flag = Arc::new(AtomicBool::new(false));

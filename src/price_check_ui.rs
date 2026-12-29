@@ -1256,24 +1256,28 @@ unsafe fn paint_popup(hwnd: HWND) {
     y += 30;
 
     // Recommended Sale Price Hero Card (left) + Buscar / Copiar precio buttons (right)
-    let est_h = 74;
+    let f_delta = crate::theme::active_font_delta().max(0);
+    let est_h = 74 + f_delta * 8;
     let est_r = (14, y, cw - 134, y + est_h);
+    let half_h = (est_h - 6) / 2;
     let btn_search = if cooldown_secs > 0 {
-        (cw - 126, y + 12, cw - 14, y + 36)
+        (cw - 126, y + 12, cw - 14, y + half_h)
     } else {
-        (cw - 126, y, cw - 14, y + 34)
+        (cw - 126, y, cw - 14, y + half_h)
     };
-    let btn_copy = (cw - 126, y + 40, cw - 14, y + est_h);
+    let btn_copy = (cw - 126, y + half_h + 6, cw - 14, y + est_h);
     draw_round(hdc, est_r, 8, p.gold_fill, p.gold);
     match &state.search {
         SearchStatus::Done(res) => {
             if let Some(ref est) = res.estimate {
+                let top_h = 15 + f_delta;
+                let bot_h = 20 + f_delta * 2;
                 SelectObject(hdc, f_small);
                 SetTextColor(hdc, rgb(p.text_soft));
                 draw_text(
                     hdc,
                     "PRECIO RECOMENDADO DE VENTA",
-                    (est_r.0 + 10, est_r.1 + 3, est_r.2 - 10, est_r.1 + 17),
+                    (est_r.0 + 10, est_r.1 + 3, est_r.2 - 10, est_r.1 + 3 + top_h),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
                 let f_big = mk_font(-20, FW_BOLD.0 as i32);
@@ -1282,7 +1286,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(
                     hdc,
                     &est.recommended_text,
-                    (est_r.0 + 10, est_r.1 + 16, est_r.0 + 130, est_r.1 + 42),
+                    (est_r.0 + 10, est_r.1 + 3 + top_h, est_r.0 + 132, est_r.3 - bot_h),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
                 let _ = DeleteObject(f_big);
@@ -1292,7 +1296,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(
                     hdc,
                     &format!("{} · Confianza {}", est.cluster_text, est.confidence),
-                    (est_r.0 + 115, est_r.1 + 18, est_r.2 - 8, est_r.1 + 46),
+                    (est_r.0 + 124, est_r.1 + 3 + top_h, est_r.2 - 8, est_r.3 - bot_h),
                     DT_RIGHT.0 | DT_WORDBREAK.0,
                 );
 
@@ -1300,7 +1304,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(
                     hdc,
                     &est.quick_sell_text,
-                    (est_r.0 + 10, est_r.1 + 48, est_r.2 - 10, est_r.3 - 4),
+                    (est_r.0 + 10, est_r.3 - bot_h, est_r.2 - 10, est_r.3 - 3),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
             } else {
@@ -1344,10 +1348,11 @@ unsafe fn paint_popup(hwnd: HWND) {
                     (est_r.0 + 10, est_r.1 + 4, est_r.2 - 10, est_r.1 + 18),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
+                let (u_div, u_ex, u_cha) = crate::theme::active_currency_format().labels();
                 let main_p = if lp.div >= 1.0 {
-                    format!("{:.2} div", lp.div)
+                    format!("{:.2} {u_div}", lp.div)
                 } else {
-                    format!("{:.1} ex", lp.ex)
+                    format!("{:.1} {u_ex}", lp.ex)
                 };
                 let f_big = mk_font(-20, FW_BOLD.0 as i32);
                 SelectObject(hdc, f_big);
@@ -1355,7 +1360,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(
                     hdc,
                     &main_p,
-                    (est_r.0 + 10, est_r.1 + 18, est_r.0 + 140, est_r.1 + 44),
+                    (est_r.0 + 10, est_r.1 + 18, est_r.0 + 150, est_r.1 + 44 + f_delta),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
                 let _ = DeleteObject(f_big);
@@ -1364,8 +1369,8 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.text_soft));
                 draw_text(
                     hdc,
-                    &format!("{:.2} div / {:.1} ex / {:.1} cha", lp.div, lp.ex, lp.cha),
-                    (est_r.0 + 10, est_r.1 + 48, est_r.2 - 10, est_r.3 - 4),
+                    &format!("{:.2} {u_div} / {:.1} {u_ex} / {:.1} {u_cha}", lp.div, lp.ex, lp.cha),
+                    (est_r.0 + 10, est_r.3 - 20 - f_delta, est_r.2 - 10, est_r.3 - 3),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
             } else {
@@ -1481,8 +1486,8 @@ unsafe fn paint_popup(hwnd: HWND) {
         }
     }
 
-    // Results table card (leaving 52px at bottom for "Por qué no vale más" critique box)
-    let why_h = 46;
+    // Results table card (leaving bottom room for "Por qué no vale más" critique box)
+    let why_h = 46 + f_delta * 4;
     let res_r = (14, y, cw - 14, ch - why_h - 16);
     draw_round(hdc, res_r, 8, p.card, p.border_subtle);
 
@@ -1507,7 +1512,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
         } else {
-            let row_h = 22;
+            let row_h = 22 + f_delta * 2;
             let max_rows = ((res_r.3 - (hdr_y + 24)) / row_h).max(1) as usize;
             let start = state.list_scroll.min(res.listings.len().saturating_sub(1));
             for (ri, lst) in res.listings.iter().skip(start).take(max_rows).enumerate() {
@@ -1532,10 +1537,11 @@ unsafe fn paint_popup(hwnd: HWND) {
 
                 SelectObject(hdc, f_sub);
                 SetTextColor(hdc, rgb(p.gold_bright));
+                let unit_disp = crate::theme::fmt_cur_unit(&lst.price_currency);
                 let p_str = if lst.price_amount.fract().abs() < 0.05 {
-                    format!("{:.0}× {}", lst.price_amount, lst.price_currency)
+                    format!("{:.0}× {}", lst.price_amount, unit_disp)
                 } else {
-                    format!("{:.1}× {}", lst.price_amount, lst.price_currency)
+                    format!("{:.1}× {}", lst.price_amount, unit_disp)
                 };
                 draw_text(hdc, &p_str, (res_r.0 + 36, ly, res_r.0 + 128, ly + row_h - 2), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
@@ -1566,10 +1572,11 @@ unsafe fn paint_popup(hwnd: HWND) {
             SetTextColor(hdc, rgb(p.cyan_bright));
             draw_text(hdc, "VENTA DIRECTA ANGE", badge, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
+            let (u_div, u_ex, u_cha) = crate::theme::active_currency_format().labels();
             let main_p = if lp.div >= 1.0 {
-                format!("{:.2} div", lp.div)
+                format!("{:.2} {u_div}", lp.div)
             } else {
-                format!("{:.1} ex", lp.ex)
+                format!("{:.1} {u_ex}", lp.ex)
             };
             let f_hero = mk_font(-30, FW_BOLD.0 as i32);
             SelectObject(hdc, f_hero);
@@ -1577,7 +1584,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             draw_text(
                 hdc,
                 &main_p,
-                (banner.0 + 16, banner.1 + 40, banner.2 - 16, banner.1 + 78),
+                (banner.0 + 16, banner.1 + 40, banner.2 - 16, banner.1 + 78 + f_delta),
                 DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
             let _ = DeleteObject(f_hero);
@@ -1585,11 +1592,11 @@ unsafe fn paint_popup(hwnd: HWND) {
             let stack = state.item.as_ref().map(|i| i.stack_size.max(1)).unwrap_or(1);
             let conv = if stack > 1 {
                 format!(
-                    "Unidad: {:.2} div · {:.1} ex · {:.1} cha   |   Stack ×{}: {:.2} div / {:.0} ex",
+                    "Unidad: {:.2} {u_div} · {:.1} {u_ex} · {:.1} {u_cha}   |   Stack ×{}: {:.2} {u_div} / {:.0} {u_ex}",
                     lp.div, lp.ex, lp.cha, stack, lp.div * stack as f64, lp.ex * stack as f64
                 )
             } else {
-                format!("{:.2} div  ·  {:.1} ex  ·  {:.1} cha   (poe.ninja)", lp.div, lp.ex, lp.cha)
+                format!("{:.2} {u_div}  ·  {:.1} {u_ex}  ·  {:.1} {u_cha}   (poe.ninja)", lp.div, lp.ex, lp.cha)
             };
             SelectObject(hdc, f_sub);
             SetTextColor(hdc, rgb(p.text));

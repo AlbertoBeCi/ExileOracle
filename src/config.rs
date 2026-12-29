@@ -27,6 +27,7 @@ pub struct Config {
     pub font_family: String,
     pub font_bold: bool,
     pub font_size_delta: i32,
+    pub currency_format: String,
 }
 
 impl Default for Config {
@@ -54,6 +55,7 @@ impl Default for Config {
             font_family: "Segoe UI".to_string(),
             font_bold: false,
             font_size_delta: 0,
+            currency_format: "short".to_string(),
         }
     }
 }

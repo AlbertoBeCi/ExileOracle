@@ -137,10 +137,10 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
     (105, ActiveView::Settings, "Ajustes", (10, 584, 182, 622)),
 ];
 
-// Top-right action buttons (inside content area, relative to client width)
-const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (636, 16, 804, 50); // ID 0
-const BTN_REFRESH: (i32, i32, i32, i32) = (814, 16, 912, 50); // ID 1
-const BTN_UPDATE: (i32, i32, i32, i32) = (922, 16, 1008, 50); // ID 2
+// Top-right primary action button (Precios/Act. moved to Ajustes -> Actualizar)
+const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (804, 16, 1008, 50); // ID 0
+const BTN_REFRESH: (i32, i32, i32, i32) = (736, 368, 988, 400); // ID 1 (in Ajustes)
+const BTN_UPDATE: (i32, i32, i32, i32) = (736, 412, 988, 444); // ID 2 (in Ajustes)
 
 // Stash view interactive rects
 const BTN_RESET_DAY: (i32, i32, i32, i32) = (758, 294, 828, 326); // ID 31
@@ -160,8 +160,11 @@ const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
 const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 262, 968, 294); // ID 20
 const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 368, 720, 400); // ID 40
 const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 412, 720, 444); // ID 41
-const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 524, 510, 574); // ID 80
-const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (526, 524, 830, 574); // ID 81
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 524, 380, 574); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (386, 524, 530, 574); // ID 81
+const BTN_THEME_EMBER: (i32, i32, i32, i32) = (536, 524, 680, 574); // ID 89
+const BTN_THEME_CYBER: (i32, i32, i32, i32) = (686, 524, 830, 574); // ID 90
+const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (842, 524, 988, 574); // ID 88
 const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 4] = [
     (236, 610, 326, 640),
     (332, 610, 434, 640),
@@ -434,12 +437,6 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
     if in_rect(x, y, BTN_PRIMARY_SCAN) {
         return Some(0);
     }
-    if in_rect(x, y, BTN_REFRESH) {
-        return Some(1);
-    }
-    if in_rect(x, y, BTN_UPDATE) {
-        return Some(2);
-    }
 
     let view = *ACTIVE_VIEW.lock().unwrap();
     match view {
@@ -471,6 +468,12 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
         }
         ActiveView::Settings => {
+            if in_rect(x, y, BTN_REFRESH) {
+                return Some(1);
+            }
+            if in_rect(x, y, BTN_UPDATE) {
+                return Some(2);
+            }
             for (idx, &r) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
                 if in_rect(x, y, r) {
                     return Some(10 + idx);
@@ -490,6 +493,15 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, BTN_THEME_SAKURA) {
                 return Some(81);
+            }
+            if in_rect(x, y, BTN_THEME_EMBER) {
+                return Some(89);
+            }
+            if in_rect(x, y, BTN_THEME_CYBER) {
+                return Some(90);
+            }
+            if in_rect(x, y, BTN_CURRENCY_FMT) {
+                return Some(88);
             }
             for (fi, &fr) in FONT_FAMILY_RECTS.iter().enumerate() {
                 if in_rect(x, y, fr) {
@@ -853,12 +865,13 @@ unsafe extern "system" fn gui_wnd_proc(
                                 crate::overlay::notify_suspend_hotkeys();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
-                            80 | 81 => {
+                            80 | 81 | 89 | 90 => {
                                 cancel_capture_if_active();
-                                let chosen = if id == 81 {
-                                    crate::theme::ThemeId::Sakura
-                                } else {
-                                    crate::theme::ThemeId::Obsidian
+                                let chosen = match id {
+                                    81 => crate::theme::ThemeId::Sakura,
+                                    89 => crate::theme::ThemeId::Ember,
+                                    90 => crate::theme::ThemeId::CyberNeon,
+                                    _ => crate::theme::ThemeId::Obsidian,
                                 };
                                 crate::theme::set_active_theme(chosen);
                                 {
@@ -872,6 +885,24 @@ unsafe extern "system" fn gui_wnd_proc(
                                     StatusKind::Ready,
                                     format!("Tema aplicado: {}", chosen.display_name()),
                                     Some(format!("Tema cambiado a {}", chosen.display_name())),
+                                );
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            88 => {
+                                cancel_capture_if_active();
+                                let next_fmt = crate::theme::active_currency_format().next();
+                                crate::theme::set_currency_format(next_fmt);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.currency_format = next_fmt.as_str().to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    format!("Formato divisas: {}", next_fmt.ui_label()),
+                                    None,
                                 );
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -1394,10 +1425,10 @@ unsafe fn paint_gui(hwnd: HWND) {
         };
         draw_round_box(hdc, SIDEBAR_W + 24, 43, SIDEBAR_W + 31, 50, 4, status_dot_col, status_dot_col);
         SetTextColor(hdc, rgb(status_dot_col));
-        draw_text_line(hdc, &st.status_text, SIDEBAR_W + 38, 36, 624, 56);
+        draw_text_line(hdc, &st.status_text, SIDEBAR_W + 38, 36, 792, 56);
     }
 
-    // Action buttons in top-right header
+    // Primary action button in top-right header (Precios/Act. moved to Ajustes -> Actualizar)
     let scan_lbl = match active_view {
         ActiveView::Temple => format!("Escanear templo ({})", hk.scan),
         ActiveView::Runes => format!("Escanear runas ({})", hk.scan),
@@ -1416,26 +1447,6 @@ unsafe fn paint_gui(hwnd: HWND) {
     );
     SetTextColor(hdc, rgb(C_TEXT));
     draw_text_centered(hdc, &scan_lbl, BTN_PRIMARY_SCAN.0 + 4, BTN_PRIMARY_SCAN.1, BTN_PRIMARY_SCAN.2 - 4, BTN_PRIMARY_SCAN.3);
-
-    for (id, rect, lbl) in [
-        (1usize, BTN_REFRESH, format!("Precios ({})", hk.refresh)),
-        (2usize, BTN_UPDATE, format!("Act. ({})", hk.update)),
-    ] {
-        let is_hov = hover == Some(id);
-        draw_round_box(
-            hdc,
-            rect.0,
-            rect.1,
-            rect.2,
-            rect.3,
-            7,
-            if is_hov { C_ROW_HOV } else { C_CARD },
-            if is_hov { C_GOLD } else { C_BORDER },
-        );
-        SelectObject(hdc, font_small);
-        SetTextColor(hdc, rgb(if is_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-        draw_text_centered(hdc, &lbl, rect.0 + 2, rect.1, rect.2 - 2, rect.3);
-    }
 
     draw_hline(hdc, SIDEBAR_W + 1, cw, 64, C_BORDER_SUBTLE, 1);
 
@@ -1463,9 +1474,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                         st.stash_history.last().map(|s| s.total_div).unwrap_or(0.0)
                     })
                 };
+                let (u_div_lbl, _, _) = crate::theme::active_currency_format().labels();
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_right(hdc, &format!("{cur_div:.2} div"), lc.2 - 148, lc.1 + 10, lc.2 - 16, lc.1 + 32);
+                draw_text_right(hdc, &format!("{cur_div:.2} {u_div_lbl}"), lc.2 - 156, lc.1 + 10, lc.2 - 16, lc.1 + 32);
                 if let Some((dd, dp)) = latest_delta(&st.stash_history) {
                     SelectObject(hdc, font_small);
                     let dcol = if dd >= 0.0 { C_GREEN } else { C_RED };
@@ -2160,7 +2172,29 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, SIDEBAR_W + 24, 326, 1008, 486, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 338, 980, 358);
+                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 338, 720, 358);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, "Actualizar", 736, 338, 988, 358);
+
+                for (id, rect, lbl) in [
+                    (1usize, BTN_REFRESH, format!("Actualizar precios ({})", hk.refresh)),
+                    (2usize, BTN_UPDATE, format!("Actualizar RunePOE2 ({})", hk.update)),
+                ] {
+                    let is_hov = hover == Some(id);
+                    draw_round_box(
+                        hdc,
+                        rect.0,
+                        rect.1,
+                        rect.2,
+                        rect.3,
+                        7,
+                        if is_hov { C_GOLD_FILL } else { C_INPUT },
+                        if is_hov { C_GOLD } else { C_BORDER },
+                    );
+                    SelectObject(hdc, font_small);
+                    SetTextColor(hdc, rgb(if is_hov { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
+                    draw_text_centered(hdc, &lbl, rect.0 + 4, rect.1, rect.2 - 4, rect.3);
+                }
 
                 for (f_idx, label, rect, val, placeholder) in [
                     (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
@@ -2207,8 +2241,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                         80usize,
                         crate::theme::ThemeId::Obsidian,
                         BTN_THEME_OBSIDIAN,
-                        "Obsidiana Clásica",
-                        "Negro cálido, bronce y oro PoE 2",
+                        "Obsidiana",
+                        "Negro y oro",
                         crate::theme::PALETTE_OBSIDIAN.bg,
                         crate::theme::PALETTE_OBSIDIAN.gold,
                         crate::theme::PALETTE_OBSIDIAN.cyan,
@@ -2217,11 +2251,31 @@ unsafe fn paint_gui(hwnd: HWND) {
                         81usize,
                         crate::theme::ThemeId::Sakura,
                         BTN_THEME_SAKURA,
-                        "Sakura Kawaii Dark",
-                        "Rosa sakura, lila y negro",
+                        "Sakura",
+                        "Rosa y lila",
                         crate::theme::PALETTE_SAKURA.bg,
                         crate::theme::PALETTE_SAKURA.gold,
                         crate::theme::PALETTE_SAKURA.cyan,
+                    ),
+                    (
+                        89usize,
+                        crate::theme::ThemeId::Ember,
+                        BTN_THEME_EMBER,
+                        "Naranja",
+                        "Negro y ámbar",
+                        crate::theme::PALETTE_EMBER.bg,
+                        crate::theme::PALETTE_EMBER.gold,
+                        crate::theme::PALETTE_EMBER.cyan,
+                    ),
+                    (
+                        90usize,
+                        crate::theme::ThemeId::CyberNeon,
+                        BTN_THEME_CYBER,
+                        "Cyber Neón",
+                        "Lima, rosa, azul",
+                        crate::theme::PALETTE_CYBER_NEON.bg,
+                        crate::theme::PALETTE_CYBER_NEON.gold,
+                        crate::theme::PALETTE_CYBER_NEON.jade,
                     ),
                 ] {
                     let is_sel = active_theme == tid;
@@ -2237,17 +2291,37 @@ unsafe fn paint_gui(hwnd: HWND) {
                         if is_sel { C_GOLD } else if is_hov { C_CYAN } else { C_BORDER },
                     );
                     for (si, sw) in [sw1, sw2, sw3].iter().enumerate() {
-                        let sx = rect.0 + 12 + si as i32 * 18;
-                        let sy = rect.1 + 18;
-                        draw_round_box(hdc, sx, sy, sx + 14, sy + 14, 7, *sw, C_BORDER);
+                        let sx = rect.0 + 10 + si as i32 * 13;
+                        let sy = rect.1 + 32;
+                        draw_round_box(hdc, sx, sy, sx + 10, sy + 10, 5, *sw, C_BORDER);
                     }
                     SelectObject(hdc, font_bold);
                     SetTextColor(hdc, rgb(if is_sel { C_GOLD_BRIGHT } else { C_TEXT }));
-                    draw_text_line(hdc, title, rect.0 + 72, rect.1 + 6, rect.2 - 10, rect.1 + 26);
+                    draw_text_line(hdc, title, rect.0 + 10, rect.1 + 4, rect.2 - 8, rect.1 + 22);
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, subtitle, rect.0 + 72, rect.1 + 26, rect.2 - 10, rect.3 - 4);
+                    draw_text_line(hdc, subtitle, rect.0 + 52, rect.1 + 26, rect.2 - 6, rect.3 - 4);
                 }
+
+                // Currency format selector dropdown pill
+                let cur_fmt = crate::theme::active_currency_format();
+                let is_hov_cf = hover == Some(88);
+                draw_round_box(
+                    hdc,
+                    BTN_CURRENCY_FMT.0,
+                    BTN_CURRENCY_FMT.1,
+                    BTN_CURRENCY_FMT.2,
+                    BTN_CURRENCY_FMT.3,
+                    8,
+                    if is_hov_cf { C_ROW_HOV } else { C_INPUT },
+                    if is_hov_cf { C_GOLD } else { C_CYAN },
+                );
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, "Divisas ▾", BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 4, BTN_CURRENCY_FMT.2 - 10, BTN_CURRENCY_FMT.1 + 22);
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
+                draw_text_line(hdc, cur_fmt.ui_label(), BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 24, BTN_CURRENCY_FMT.2 - 8, BTN_CURRENCY_FMT.3 - 4);
 
                 // Typography row labels
                 let cur_fam = crate::theme::active_font_family();

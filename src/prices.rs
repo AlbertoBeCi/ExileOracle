@@ -374,8 +374,9 @@ fn resolve_league(client: &Client, configured: &str) -> String {
 }
 
 pub fn format_div_ex_cha(div: f64, ex: f64, cha: f64) -> String {
+    let (u_div, u_ex, u_cha) = crate::theme::active_currency_format().labels();
     if div <= 0.0 && ex <= 0.0 && cha <= 0.0 {
-        return "0 div / 0 ex / 0 cha".to_string();
+        return format!("0 {u_div} / 0 {u_ex} / 0 {u_cha}");
     }
     let div_s = if div >= 10.0 {
         format!("{div:.1}")
@@ -392,7 +393,7 @@ pub fn format_div_ex_cha(div: f64, ex: f64, cha: f64) -> String {
     } else {
         format!("{cha:.1}")
     };
-    format!("{div_s} div / {ex_s} ex / {cha_s} cha")
+    format!("{div_s} {u_div} / {ex_s} {u_ex} / {cha_s} {u_cha}")
 }
 
 pub fn url_encode(s: &str) -> String {

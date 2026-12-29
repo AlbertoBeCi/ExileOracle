@@ -6,12 +6,16 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 pub enum ThemeId {
     Obsidian = 0,
     Sakura = 1,
+    Ember = 2,
+    CyberNeon = 3,
 }
 
 impl ThemeId {
     pub fn from_name(name: &str) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "sakura" | "sakura_kawaii" | "kawaii" => Self::Sakura,
+            "ember" | "naranja" | "orange" => Self::Ember,
+            "cyber" | "cyberneon" | "neon" => Self::CyberNeon,
             _ => Self::Obsidian,
         }
     }
@@ -20,6 +24,8 @@ impl ThemeId {
         match self {
             Self::Obsidian => "obsidian",
             Self::Sakura => "sakura",
+            Self::Ember => "ember",
+            Self::CyberNeon => "cyberneon",
         }
     }
 
@@ -27,6 +33,8 @@ impl ThemeId {
         match self {
             Self::Obsidian => "Obsidiana",
             Self::Sakura => "Sakura Kawaii",
+            Self::Ember => "Naranja Oscuro",
+            Self::CyberNeon => "Cyber Neón",
         }
     }
 }
@@ -111,12 +119,142 @@ pub const PALETTE_SAKURA: ThemePalette = ThemePalette {
     red: (251, 113, 133),         // Coral rose (#FB7185)
 };
 
+/// Naranja Oscuro (Ember): deep carbon black + vibrant ember orange.
+pub const PALETTE_EMBER: ThemePalette = ThemePalette {
+    bg: (11, 10, 9),
+    sidebar: (17, 15, 13),
+    card: (22, 19, 16),
+    row_alt: (29, 24, 19),
+    row_hov: (40, 31, 22),
+    input: (14, 12, 11),
+    border: (94, 52, 24),
+    border_subtle: (54, 34, 19),
+    gold: (249, 115, 22),         // Vivid orange (#F97316)
+    gold_bright: (253, 186, 116), // Warm amber orange (#FDBA74)
+    gold_fill: (60, 30, 12),
+    cyan: (251, 146, 60),         // Soft tangerine (#FB923C)
+    cyan_bright: (254, 215, 170),
+    cyan_fill: (52, 27, 12),
+    jade: (234, 88, 12),          // Burnt orange (#EA580C)
+    jade_bright: (253, 186, 116),
+    jade_fill: (48, 22, 10),
+    text: (245, 238, 230),
+    text_soft: (212, 195, 180),
+    text_muted: (162, 142, 126),
+    text_faint: (114, 98, 86),
+    green: (132, 216, 140),
+    red: (248, 113, 113),
+};
+
+/// Cyber Neón: deep midnight black + neon lime + neon pink + neon blue.
+pub const PALETTE_CYBER_NEON: ThemePalette = ThemePalette {
+    bg: (8, 10, 16),
+    sidebar: (12, 15, 24),
+    card: (16, 20, 32),
+    row_alt: (22, 28, 44),
+    row_hov: (30, 38, 60),
+    input: (10, 13, 20),
+    border: (46, 78, 122),
+    border_subtle: (28, 44, 72),
+    gold: (163, 230, 53),         // Neon lime (#A3E635)
+    gold_bright: (217, 249, 157), // Electric lime (#D9F99D)
+    gold_fill: (28, 46, 16),
+    cyan: (0, 229, 255),          // Neon blue/cyan (#00E5FF)
+    cyan_bright: (165, 243, 252),
+    cyan_fill: (12, 42, 58),
+    jade: (255, 64, 175),         // Neon pink (#FF40AF)
+    jade_bright: (251, 182, 226),
+    jade_fill: (58, 16, 46),
+    text: (238, 246, 255),
+    text_soft: (196, 216, 240),
+    text_muted: (134, 162, 198),
+    text_faint: (86, 108, 140),
+    green: (163, 230, 53),
+    red: (255, 64, 175),
+};
+
 pub const FONT_FAMILIES: [&str; 4] = ["Segoe UI", "Bahnschrift", "Consolas", "Georgia"];
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_FONT_IDX: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_FONT_BOLD: AtomicBool = AtomicBool::new(false);
 static ACTIVE_FONT_DELTA: AtomicI32 = AtomicI32::new(0); // -2..=+4 px
+static ACTIVE_CURRENCY_FMT: AtomicU8 = AtomicU8::new(0); // 0=short(div/ex/cha), 1=full(Divine/Exalted/Chaos), 2=letter(D/E/C)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrencyDisplayFormat {
+    Short = 0,
+    Full = 1,
+    Letter = 2,
+}
+
+impl CurrencyDisplayFormat {
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "full" | "divine" | "completo" => Self::Full,
+            "letter" | "d" | "letra" => Self::Letter,
+            _ => Self::Short,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Short => "short",
+            Self::Full => "full",
+            Self::Letter => "letter",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Short => Self::Full,
+            Self::Full => Self::Letter,
+            Self::Letter => Self::Short,
+        }
+    }
+
+    pub fn ui_label(self) -> &'static str {
+        match self {
+            Self::Short => "Div / Ex / Cha",
+            Self::Full => "Divine / Exalted / Chaos",
+            Self::Letter => "D / E / C",
+        }
+    }
+
+    pub fn labels(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Short => ("div", "ex", "cha"),
+            Self::Full => ("Divine", "Exalted", "Chaos"),
+            Self::Letter => ("D", "E", "C"),
+        }
+    }
+}
+
+pub fn set_currency_format(fmt: CurrencyDisplayFormat) {
+    ACTIVE_CURRENCY_FMT.store(fmt as u8, Ordering::Relaxed);
+}
+
+pub fn set_currency_format_by_name(name: &str) {
+    set_currency_format(CurrencyDisplayFormat::from_str(name));
+}
+
+pub fn active_currency_format() -> CurrencyDisplayFormat {
+    match ACTIVE_CURRENCY_FMT.load(Ordering::Relaxed) {
+        1 => CurrencyDisplayFormat::Full,
+        2 => CurrencyDisplayFormat::Letter,
+        _ => CurrencyDisplayFormat::Short,
+    }
+}
+
+pub fn fmt_cur_unit(unit: &str) -> String {
+    let (d, e, c) = active_currency_format().labels();
+    match unit.trim().to_ascii_lowercase().as_str() {
+        "div" | "divine" | "d" => d.to_string(),
+        "ex" | "exalted" | "e" => e.to_string(),
+        "cha" | "chaos" | "c" => c.to_string(),
+        other => other.to_string(),
+    }
+}
 
 pub fn set_active_theme(id: ThemeId) {
     ACTIVE_THEME.store(id as u8, Ordering::Relaxed);
@@ -171,6 +309,8 @@ pub fn apply_font_weight(base_weight: i32) -> i32 {
 pub fn active_theme_id() -> ThemeId {
     match ACTIVE_THEME.load(Ordering::Relaxed) {
         1 => ThemeId::Sakura,
+        2 => ThemeId::Ember,
+        3 => ThemeId::CyberNeon,
         _ => ThemeId::Obsidian,
     }
 }
@@ -179,6 +319,8 @@ pub fn palette() -> ThemePalette {
     match active_theme_id() {
         ThemeId::Obsidian => PALETTE_OBSIDIAN,
         ThemeId::Sakura => PALETTE_SAKURA,
+        ThemeId::Ember => PALETTE_EMBER,
+        ThemeId::CyberNeon => PALETTE_CYBER_NEON,
     }
 }
 
@@ -198,5 +340,9 @@ mod tests {
         assert!(PALETTE_SAKURA.bg.0 < 25 && PALETTE_SAKURA.bg.2 < 25);
         assert!(PALETTE_SAKURA.gold.0 > 220 && PALETTE_SAKURA.gold.2 > 150);
         assert!(PALETTE_SAKURA.cyan.2 > 220);
+
+        assert_eq!(CurrencyDisplayFormat::from_str("full").labels(), ("Divine", "Exalted", "Chaos"));
+        assert_eq!(CurrencyDisplayFormat::from_str("short").labels(), ("div", "ex", "cha"));
+        assert_eq!(CurrencyDisplayFormat::from_str("letter").labels(), ("D", "E", "C"));
     }
 }

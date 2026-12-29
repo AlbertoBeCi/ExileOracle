@@ -2304,6 +2304,7 @@ pub fn estimate_market_value(
         String::new()
     };
 
+    let (u_div, u_ex, _) = crate::theme::active_currency_format().labels();
     let ex_per_div = rates.exalted_per_divine.max(1.0);
     if market_div >= 0.45 {
         let m_str = format_div_short(market_div);
@@ -2313,28 +2314,28 @@ pub fn estimate_market_value(
         let b_str = format_div_short(max_div);
 
         let rec_text = if confidence == "baja" {
-            format!("{a_str}–{b_str} div")
+            format!("{a_str}–{b_str} {u_div}")
         } else {
-            format!("{m_str} div")
+            format!("{m_str} {u_div}")
         };
         let quick_text = if confidence == "baja" {
-            format!("Venta rápida {q_str} div · Paciente {p_str} div (confianza baja){stale_tag}")
+            format!("Venta rápida {q_str} {u_div} · Paciente {p_str} {u_div} (confianza baja){stale_tag}")
         } else {
-            format!("Venta rápida {q_str} div · Paciente {p_str} div{stale_tag}")
+            format!("Venta rápida {q_str} {u_div} · Paciente {p_str} {u_div}{stale_tag}")
         };
         let copy_num = if confidence == "baja" {
             format_div_short(market_div)
         } else {
             m_str.clone()
         };
-        let top_lbl = format!("{b_str} div");
+        let top_lbl = format!("{b_str} {u_div}");
 
         Some(PriceEstimate {
             headline: format!("≈ {rec_text}"),
             recommended_text: rec_text,
             quick_sell_text: quick_text,
             cluster_text: format!(
-                "Basado en {n} comp. entre {a_str} y {b_str} div; suelo {a_str} div"
+                "Basado en {n} comp. entre {a_str} y {b_str} {u_div}; suelo {a_str} {u_div}"
             ),
             comparables: n,
             min_div,
@@ -2352,23 +2353,23 @@ pub fn estimate_market_value(
         let max_ex = (max_div * ex_per_div).round().max(1.0);
 
         let rec_text = if confidence == "baja" {
-            format!("{min_ex:.0}–{max_ex:.0} ex")
+            format!("{min_ex:.0}–{max_ex:.0} {u_ex}")
         } else {
-            format!("{rec_ex:.0} ex")
+            format!("{rec_ex:.0} {u_ex}")
         };
         let quick_text = if confidence == "baja" {
-            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex (confianza baja){stale_tag}")
+            format!("Venta rápida {quick_ex:.0} {u_ex} · Paciente {patient_ex:.0} {u_ex} (confianza baja){stale_tag}")
         } else {
-            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex{stale_tag}")
+            format!("Venta rápida {quick_ex:.0} {u_ex} · Paciente {patient_ex:.0} {u_ex}{stale_tag}")
         };
-        let top_lbl = format!("{max_ex:.0} ex");
+        let top_lbl = format!("{max_ex:.0} {u_ex}");
 
         Some(PriceEstimate {
             headline: format!("≈ {rec_text}"),
             recommended_text: rec_text,
             quick_sell_text: quick_text,
             cluster_text: format!(
-                "Basado en {n} comp. entre {min_ex:.0} y {max_ex:.0} ex; suelo {min_ex:.0} ex"
+                "Basado en {n} comp. entre {min_ex:.0} y {max_ex:.0} {u_ex}; suelo {min_ex:.0} {u_ex}"
             ),
             comparables: n,
             min_div,
