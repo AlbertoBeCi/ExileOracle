@@ -1602,16 +1602,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             draw_text(
                 hdc,
                 &conv,
-                (banner.0 + 12, banner.1 + 82, banner.2 - 12, banner.1 + 104),
-                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
-            );
-
-            SelectObject(hdc, f_small);
-            SetTextColor(hdc, rgb(p.text_muted));
-            draw_text(
-                hdc,
-                "Se tradea en Ange (Currency Exchange) · Pulsa Buscar para ver anuncios",
-                (banner.0 + 12, banner.3 - 24, banner.2 - 12, banner.3 - 6),
+                (banner.0 + 12, banner.1 + 86, banner.2 - 12, banner.3 - 12),
                 DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
         }
