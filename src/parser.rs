@@ -272,6 +272,24 @@ pub fn detect_panel(lines: &[OcrLine], db: &PriceDb) -> Option<DetectedPanel> {
         .max_by_key(|c| c.len())?;
 
     let mut rows = best_cluster;
+    // Trim trailing OCR false positives below the parchment list (e.g. Runeshape book
+    // background drawings picked up by High-Contrast Pass 3 below the last real row).
+    if rows.len() >= 3 {
+        let mut diffs: Vec<i32> = rows.windows(2).map(|w| w[1].y - w[0].y).collect();
+        diffs.sort_unstable();
+        let median_step = diffs[diffs.len() / 2].clamp(36, 95);
+        for i in 1..rows.len() {
+            let gap = rows[i].y - rows[i - 1].y;
+            let prev_has_qty = rows[i - 1].has_qty_prefix;
+            let orphan_no_qty =
+                prev_has_qty && !rows[i].has_qty_prefix && gap > ((median_step as f64 * 1.25) as i32).max(82);
+            let huge_tail_gap = i >= 2 && gap > ((median_step as f64 * 1.65) as i32).max(125);
+            if orphan_no_qty || huge_tail_gap {
+                rows.truncate(i);
+                break;
+            }
+        }
+    }
     let anchor_right_x = rows.iter().map(|r| r.right_x).max().unwrap_or(0);
     let top_y = header_y
         .filter(|&hy| hy < rows[0].y && (rows[0].y - hy) < 120)
@@ -593,6 +611,22 @@ mod tests {
         );
         let merged = merge_panels(p1, p2).expect("merged");
         assert_eq!(merged.rows.len(), 2, "must not duplicate rows shifted by 20px");
+    }
+
+    #[test]
+    fn test_detect_panel_trims_trailing_ocr_ghosts_below_scrolls() {
+        let db = sample_db();
+        let lines = vec![
+            OcrLine { text: "Runeshape Combinations".into(), x: 200, y: 80, width: 300, height: 30 },
+            OcrLine { text: "6x Orb of Alchemy".into(), x: 350, y: 150, width: 220, height: 26 },
+            OcrLine { text: "6x Regal Orb".into(), x: 350, y: 215, width: 220, height: 26 },
+            OcrLine { text: "4x Exalted Orb".into(), x: 350, y: 280, width: 220, height: 26 },
+            // Trailing false positives > 100px below the last real scroll, without Nx prefix
+            OcrLine { text: "Regal Orb".into(), x: 360, y: 395, width: 160, height: 24 },
+            OcrLine { text: "Exalted Orb".into(), x: 360, y: 455, width: 160, height: 24 },
+        ];
+        let panel = detect_panel(&lines, &db).expect("panel");
+        assert_eq!(panel.rows.len(), 3, "trailing ghost rows below scrolls must be trimmed");
     }
 
     #[test]
