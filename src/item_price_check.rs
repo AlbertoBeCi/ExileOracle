@@ -2042,18 +2042,15 @@ pub fn estimate_market_value(
     }
 
     let mut candidates = Vec::new();
+    let mut stale_candidates: Vec<Candidate> = Vec::new();
     for l in listings {
         let Some(price_div) = listing_to_div(l, rates) else {
             continue;
         };
-        // 1) Instant Buyout + <= 48h (and never > 3 days dead price)
         if !l.is_ange {
             continue;
         }
         let age_hours = parse_indexed_hours(&l.indexed_ago).unwrap_or(24.0);
-        if age_hours > 48.0 {
-            continue;
-        }
         // Same base
         if !item.base_type.is_empty()
             && !l.item_base.is_empty()
@@ -2150,13 +2147,30 @@ pub fn estimate_market_value(
         }
         let state_sim = state_pts / 3.0;
 
-        candidates.push(Candidate {
+        let cand = Candidate {
             price_div,
             age_hours,
             dps_sim,
             roll_sim,
             state_sim,
-        });
+        };
+        if age_hours <= 48.0 {
+            candidates.push(cand);
+        } else {
+            stale_candidates.push(cand);
+        }
+    }
+
+    // If no <=48h comparables exist, allow 48–72h comparables with low weight
+    let used_stale_fallback = candidates.is_empty();
+    if used_stale_fallback {
+        candidates.extend(stale_candidates.iter().filter(|c| c.age_hours <= 72.0).map(|c| Candidate {
+            price_div: c.price_div,
+            age_hours: c.age_hours,
+            dps_sim: c.dps_sim,
+            roll_sim: c.roll_sim,
+            state_sim: c.state_sim,
+        }));
     }
 
     if candidates.is_empty() {
@@ -2200,7 +2214,20 @@ pub fn estimate_market_value(
     let m = top10.len();
 
     let pairs: Vec<(f64, f64)> = top10.iter().map(|c| (c.price_div, c.similarity)).collect();
-    let market_div = weighted_median(&pairs);
+    let raw_market_div = weighted_median(&pairs);
+
+    // 4) Factor in days unsold on competing listings (>= 48h at or below ~market price):
+    // if multiple similar listings have been sitting unsold for 2+ days, discount to undercut them.
+    let stale_unsold_count = stale_candidates
+        .iter()
+        .filter(|c| c.price_div <= raw_market_div * 1.15)
+        .count();
+    let stale_discount = if stale_unsold_count >= 2 {
+        (1.0 - (stale_unsold_count as f64 * 0.04).min(0.20)).max(0.80)
+    } else {
+        1.0
+    };
+    let market_div = raw_market_div * stale_discount;
     let quick_div = market_div * 0.9;
     let p25_div = top10[m / 4].price_div;
     let patient_div = top10[(m * 3 / 4).min(m - 1)].price_div;
@@ -2210,12 +2237,18 @@ pub fn estimate_market_value(
     } else {
         99.0
     };
-    let confidence = if n >= 10 && dispersion < 1.5 {
-        "alta"
-    } else if n >= 5 {
-        "media"
-    } else {
+    let confidence = if used_stale_fallback || n < 5 {
         "baja"
+    } else if n >= 10 && dispersion < 1.5 {
+        "alta"
+    } else {
+        "media"
+    };
+
+    let stale_tag = if stale_unsold_count >= 2 {
+        format!(" · {stale_unsold_count} comp. ≥2d")
+    } else {
+        String::new()
     };
 
     let ex_per_div = rates.exalted_per_divine.max(1.0);
@@ -2232,9 +2265,9 @@ pub fn estimate_market_value(
             format!("{m_str} div")
         };
         let quick_text = if confidence == "baja" {
-            format!("Venta rápida {q_str} div · Paciente {p_str} div (confianza baja)")
+            format!("Venta rápida {q_str} div · Paciente {p_str} div (confianza baja){stale_tag}")
         } else {
-            format!("Venta rápida {q_str} div · Paciente {p_str} div")
+            format!("Venta rápida {q_str} div · Paciente {p_str} div{stale_tag}")
         };
         let copy_num = if confidence == "baja" {
             format_div_short(market_div)
@@ -2271,9 +2304,9 @@ pub fn estimate_market_value(
             format!("{rec_ex:.0} ex")
         };
         let quick_text = if confidence == "baja" {
-            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex (confianza baja)")
+            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex (confianza baja){stale_tag}")
         } else {
-            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex")
+            format!("Venta rápida {quick_ex:.0} ex · Paciente {patient_ex:.0} ex{stale_tag}")
         };
         let top_lbl = format!("{max_ex:.0} ex");
 
@@ -3402,5 +3435,77 @@ Gain 10 Mana per enemy killed";
         assert_eq!(est.recommended_text, "2–7 div");
         assert!(est.quick_sell_text.contains("confianza baja"));
         assert!(est.quick_sell_text.contains("Paciente 7 div"));
+    }
+
+    #[test]
+    fn test_stale_competition_days_discounts_price_and_warns() {
+        let clip = "\
+Item Class: Rings
+Rarity: Rare
+Mind Knuckle
+Amethyst Ring
+--------
+Item Level: 81
+--------
++12% to Chaos Resistance (implicit)
+18% increased Cast Speed
++26 to Intelligence";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed ring");
+        for m in &mut item.mods {
+            m.enabled = m.kind != ModKind::Pseudo;
+        }
+        let rates = CurrencyRates {
+            exalted_per_divine: 350.0,
+            chaos_per_divine: 20.0,
+        };
+        let mk_ring = |price_div: f64, age: &str| MarketListing {
+            price_amount: price_div,
+            price_currency: "div".to_string(),
+            indexed_ago: age.to_string(),
+            is_ange: true,
+            ilvl: Some(81),
+            quality: None,
+            account: "S#1".to_string(),
+            item_title: "Ring — Amethyst Ring".to_string(),
+            item_base: "Amethyst Ring".to_string(),
+            rarity: "Rare".to_string(),
+            corrupted: false,
+            rune_sockets: 0,
+            properties: vec![],
+            rune_mods: vec![],
+            implicit_mods: vec![PreviewModLine {
+                tier: Some("IMP".to_string()),
+                text: "+12% to Chaos Resistance".to_string(),
+            }],
+            explicit_mods: vec![
+                PreviewModLine {
+                    tier: Some("S2".to_string()),
+                    text: "18% increased Cast Speed".to_string(),
+                },
+                PreviewModLine {
+                    tier: Some("S3".to_string()),
+                    text: "+26 to Intelligence".to_string(),
+                },
+            ],
+        };
+
+        let listings = vec![
+            mk_ring(0.9, "1h"),
+            mk_ring(1.0, "36m"),
+            mk_ring(1.0, "12h"),
+            mk_ring(1.0, "16h"),
+            mk_ring(1.0, "1d"),
+            // Competing 1 div rings sitting unsold for 2–6 days
+            mk_ring(1.0, "2d"),
+            mk_ring(1.0, "4d"),
+            mk_ring(1.0, "5d"),
+            mk_ring(1.0, "6d"),
+        ];
+
+        let est = estimate_market_value(&item, &listings, &rates).expect("estimate");
+        assert!(est.quick_sell_text.contains("comp. ≥2d"), "{}", est.quick_sell_text);
+        // Discounted below 1.0 div because 4 competing listings sat unsold >= 2 days
+        assert!(est.recommended_text.contains("0.8 div") || est.recommended_text.contains("0.9 div"), "{}", est.recommended_text);
     }
 }
