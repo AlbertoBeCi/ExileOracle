@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="RunePOE2 — Path of Exile 2 Expedition Price Overlay" width="100%">
+  <img src="assets/banner.jpg" alt="RunePOE2 — Path of Exile 2 Companion Overlay" width="100%">
 </p>
 
 <p align="center">
@@ -8,39 +8,49 @@
   </a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&labelColor=101218" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/Rust-Native-dea584?style=for-the-badge&labelColor=101218" alt="Rust">
+  <img src="https://img.shields.io/badge/RAM-~30%20MB-22c55e?style=for-the-badge&labelColor=101218" alt="Low RAM">
 </p>
 
 ---
 
-Programa nativo en **Rust** para Windows con **interfaz gráfica oscura**, icono propio, análisis en directo de **Runeshape Combinations** (Expedition) y **Templo de Alva / Atziri** (ruta más rápida sobre el tablero 9×9), guía de **Rumores de Expedition (1.0)**, caché de `poe.ninja` cada **2 horas** y **auto-updater integrado** vía GitHub Releases.
+Aplicación nativa y ligera en **Rust** para Windows (~30 MB de RAM, 0 % CPU en reposo) pensada como compañero todo-en-uno para **Path of Exile 2**:
+
+- **💎 Price Check instantáneo (`Ctrl + D` o botón de mando como `L3`)**: Tasa cualquier objeto bajo el cursor desde cualquier pestaña o dentro del juego, con búsqueda directa en **Trade 2** y precios instantáneos de `poe.ninja`.
+- **🔍 Selector visual de Únicos sin identificar**: Cuando un único sin identificar tiene varias posibilidades en la misma base (como *Diamond*, *Heavy Belt*, *Linen Belt*, etc.), muestra una ventana con el dibujo oficial de cada opción para elegirlo y tasarlo sin tener que identificarlo (o cambiar a *Identificado* con un clic).
+- **🗺️ Soporte completo para Waystones y Tablets**: Todas las estadísticas de Waystones (`Tier`, `Revives`, `Item Rarity`, `Monster Rarity`, `Effectiveness`, `Drop Chance`, `Pack Size`) conectadas a los filtros de Trade 2, además de Tablets e implícitos/usos restantes.
+- **🎯 Recomendación inteligente de precio**: Algoritmo anclado al suelo real del mercado que filtra precios inflados/muertos y tiene en cuenta la antigüedad de los anuncios, mostrando precio recomendado, venta rápida, venta paciente y confianza.
+- **📊 Valoración de Alijo (Público + OCR) e Historial**:
+  - Valora todas tus pestañas públicas desde la API oficial de PoE 2 y las pestañas locales (`Currency` / `Essences`) por OCR.
+  - Gráfica real **Balance total del día** con comparativa de diferencias reales entre lecturas y tooltip interactivo al pasar el ratón sobre cada punto.
+- **📜 Runeshape Combinations & Templo de Alva / Atziri (`F7`)**:
+  - Escanea con **Windows OCR** las recompensas de *Runeshape Combinations* (Expedition) y marca la mejor opción.
+  - Calcula la ruta más rápida sobre el tablero 9×9 en la consola del Templo.
+- **🎮 Soporte para Mando (Xbox) y Teclado**: Navegación completa por los filtros y botones del Price Check con D-Pad / Joystick (`A` para activar, `B` para cerrar, `L3` u otro botón configurable para tasar) y cierre automático al pulsar fuera de la ventana.
+- **🎨 Personalización**: 4 temas (*Negro y oro*, *Rosa y lila*, *Negro y ámbar*, *Lima, rosa y azul neón*), 5 fuentes (incluyendo **Enigmatic** integrada), negrita, tamaño ajustable y formato de divisas (`Div/Ex/Cha`, `Divine/Exalted/Chaos` o `D/E/C`).
 
 ## Requisitos
 - Windows 10 / 11 (usa **Windows OCR** nativo y Win32 GDI; no requiere instalar Tesseract ni dependencias externas).
-- *Path of Exile 2* en modo **Ventana sin bordes (Windowed Fullscreen)** para que el overlay pueda dibujarse encima del juego.
+- *Path of Exile 2* en modo **Ventana sin bordes (Windowed Fullscreen)** para que los overlays se dibujen encima del juego.
 
 ## Uso rápido
-Descarga `runepolle.exe` desde la [última release](https://github.com/AlbertoBeCi/RunePOE2/releases/latest) y ejecútalo directamente (no necesita instalación ni otras carpetas).
+Descarga `runepolle.exe` desde la [última release](https://github.com/AlbertoBeCi/RunePOE2/releases/latest) y ejecútalo directamente (no necesita instalación).
 
-### Botones y atajos globales
-- **`F7` (`Escanear`)**: Analiza la pantalla una sola vez y deja los precios **fijos** hasta que hagas clic en cualquier sitio o pulses `Esc` (en espera consume ~0% de CPU).
-- **`F9` (`Precios`)**: Fuerza la actualización de precios desde `poe.ninja` en ese momento.
-- **`F10` (`Update`)**: Comprueba y descarga automáticamente actualizaciones desde GitHub.
-- **`Rumores`**: Muestra en la interfaz los 20 rumores de Expedition (*Uncharted Waters*) de PoE 2 `1.0` ordenados de mejor (`S+`) a peor (`C`) con scroll con la rueda del ratón.
-- **`Teclas`**: Permite cambiar las teclas globales (`F7`, `F9`, `F10`) al instante y guardarlas en `config.json` (o restaurarlas por defecto).
-- **`Ctrl + Shift + Q`**: Cierra el programa.
+### Atajos por defecto (personalizables en Ajustes)
+- **`Ctrl + D`** (o botón de mando configurable): Price Check del objeto bajo el cursor.
+- **`F7`**: Escanea *Runeshape Combinations*, *Templo de Alva* o pestañas *Currency / Essences*.
+- **`F9`**: Actualiza los precios de `poe.ninja`.
+- **`F10`**: Comprueba e instala actualizaciones desde GitHub (también desde **Ajustes → Actualizar**).
+- **`Ctrl + Shift + Q`**: Cierra la aplicación.
 
 ### Comandos útiles (opcional desde terminal)
-- Actualizar solo el archivo de precios (`prices_cache.json`):
+- Actualizar solo la caché de precios (`prices_cache.json`):
   ```powershell
   .\target\release\runepolle.exe --refresh-only
   ```
-- Probar la detección OCR y precios sobre una imagen local:
+- Probar la detección OCR sobre una imagen local:
   ```powershell
   .\target\release\runepolle.exe --test-image ruta\a\captura.jpg
   ```
 
-## Archivos generados y actualizaciones
-- **`prices_cache.json`**: Guarda **188 ítems** exclusivos de *Runeshape Combinations* con precio en `poe.ninja` (Currency, Runes, Verisium/Alloys, Expedition, UncutGems y Ritual/Sagas) con su valor en Divine, Exalted y Chaos. Se actualiza automáticamente cada 2 horas (`7200` s).
-- **`config.json`**: Configuración editable (`league`, `refresh_interval_secs`, `primary_currency`, `overlay_offset_x`, `overlay_alpha`, `debug_ocr`, `auto_update`, `update_repo`).
-- **Auto-update**: Al abrir `runepolle.exe`, comprueba si hay una versión más nueva en `AlbertoBeCi/RunePOE2`, descarga el nuevo `.exe` y se reinicia automáticamente (también puedes usar `F10` o `runepolle.exe --check-update`).
-- **Publicar una nueva versión**: sube `version` en `Cargo.toml`, haz commit y crea un tag `git tag v0.2.2 && git push --tags`; GitHub Actions compilará y publicará la release automáticamente.
+## Auto-actualización
+Al abrir `runepolle.exe` (o al pulsar **`F10`** / **Actualizar** en Ajustes), comprueba automáticamente si existe una versión más nueva en `AlbertoBeCi/RunePOE2`, descarga el nuevo ejecutable y se reinicia sin perder tu configuración.
