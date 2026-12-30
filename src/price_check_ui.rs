@@ -10,31 +10,32 @@ use crate::item_price_check::{
     IndexedFilter, ItemRarity, LocalPriceMatch, MarketListing, ModKind, ParsedItem, SearchMode,
     SearchOptions, SearchPreset, TradeSearchResult,
 };
-use crate::prices::{format_div_ex_cha, CurrencyRates};
+use crate::prices::{format_div_ex_cha, CurrencyRates, UniqueCandidate};
 use crate::theme::{active_font_family, apply_font_weight, palette, scale_font_height};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD,
-    FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY,
-    TRANSPARENT,
+    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, StretchDIBits, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL,
+    FW_SEMIBOLD, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos,
-    ShowWindow, HTCAPTION, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect,
+    IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetWindowPos, ShowWindow, HTCAPTION, HWND_TOPMOST, IDC_HAND, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SHOW_PC: u32 = WM_APP + 30;
@@ -78,6 +79,7 @@ struct PopupState {
     list_scroll: usize,
     mods_split_y: i32,
     copied_flash: bool,
+    unid_candidates: Vec<UniqueCandidate>,
 }
 
 impl Default for PopupState {
@@ -98,6 +100,7 @@ impl Default for PopupState {
             list_scroll: 0,
             mods_split_y: 360,
             copied_flash: false,
+            unid_candidates: Vec::new(),
         }
     }
 }
@@ -132,10 +135,21 @@ enum HitAction {
     DecMod(usize),
     IncMod(usize),
     EyePreview(usize),
+    PickUnidCandidate(usize),
+    PickUnidAll,
+}
+
+#[derive(Clone)]
+struct CachedIcon {
+    w: i32,
+    h: i32,
+    bgra: Vec<u8>,
 }
 
 static PC_HWND: AtomicIsize = AtomicIsize::new(0);
 static PC_VISIBLE: AtomicBool = AtomicBool::new(false);
+static PC_OPENED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static ICON_CACHE: Mutex<Option<HashMap<String, CachedIcon>>> = Mutex::new(None);
 static PREVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
 static PREVIEW_LISTING: Mutex<Option<MarketListing>> = Mutex::new(None);
 static PC_STATE: Mutex<Option<PopupState>> = Mutex::new(None);
@@ -525,6 +539,7 @@ unsafe fn paint_preview_window(hwnd: HWND) {
         );
 
         let mut y = 50;
+
         // Meta pills: Rarity · iLvL · Sockets · Q%
         let mut meta = vec![lst.rarity.clone()];
         if let Some(ilvl) = lst.ilvl {
@@ -704,6 +719,195 @@ pub fn notify_theme_changed() {
     }
 }
 
+/// Returns true when the Price Check popup is open and the mouse cursor is currently outside
+/// both the Price Check window and its hover preview window (after a short open grace period).
+pub fn should_dismiss_on_outside_click() -> bool {
+    if !is_price_check_visible() {
+        return false;
+    }
+    if let Ok(g) = PC_OPENED_AT.lock() {
+        if let Some(t) = *g {
+            if t.elapsed() < std::time::Duration::from_millis(260) {
+                return false;
+            }
+        }
+    }
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let in_hwnd = |raw: isize| -> bool {
+            if raw == 0 {
+                return false;
+            }
+            let hwnd = HWND(raw as *mut _);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return false;
+            }
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom
+            } else {
+                false
+            }
+        };
+        !in_hwnd(PC_HWND.load(Ordering::SeqCst)) && !in_hwnd(PREVIEW_HWND.load(Ordering::SeqCst))
+    }
+}
+
+fn decode_png_to_bgra(bytes: &[u8]) -> Option<CachedIcon> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
+    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let writer = DataWriter::CreateDataWriter(&stream).ok()?;
+    writer.WriteBytes(bytes).ok()?;
+    writer.StoreAsync().ok()?.get().ok()?;
+    writer.FlushAsync().ok()?.get().ok()?;
+    let _ = writer.DetachStream();
+    stream.Seek(0).ok()?;
+
+    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.get().ok()?;
+    let w = decoder.PixelWidth().ok()? as i32;
+    let h = decoder.PixelHeight().ok()? as i32;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let transform = BitmapTransform::new().ok()?;
+    let provider = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .ok()?
+        .get()
+        .ok()?;
+    let com_buf = provider.DetachPixelData().ok()?;
+    let bgra = com_buf.to_vec();
+    if bgra.len() < (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    Some(CachedIcon { w, h, bgra })
+}
+
+fn spawn_fetch_candidate_icons(candidates: &[UniqueCandidate]) {
+    let urls: Vec<String> = candidates
+        .iter()
+        .filter_map(|c| c.icon_url.clone())
+        .filter(|u| {
+            let guard = ICON_CACHE.lock().unwrap();
+            guard.as_ref().map_or(true, |m| !m.contains_key(u))
+        })
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+            );
+        }
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .user_agent("RunePOE2/1.4")
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+        else {
+            return;
+        };
+        for url in urls {
+            let Ok(resp) = client.get(&url).send() else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(bytes) = resp.bytes() else {
+                continue;
+            };
+            if let Some(icon) = decode_png_to_bgra(&bytes) {
+                {
+                    let mut g = ICON_CACHE.lock().unwrap();
+                    let map = g.get_or_insert_with(HashMap::new);
+                    map.insert(url.clone(), icon);
+                }
+                notify_theme_changed();
+            }
+        }
+    });
+}
+
+unsafe fn draw_cached_icon(
+    hdc: HDC,
+    r: (i32, i32, i32, i32),
+    icon_url: Option<&str>,
+    bg_col: (u8, u8, u8),
+) -> bool {
+    let Some(url) = icon_url else {
+        return false;
+    };
+    let cached = {
+        let g = ICON_CACHE.lock().unwrap();
+        g.as_ref().and_then(|m| m.get(url).cloned())
+    };
+    let Some(icon) = cached else {
+        return false;
+    };
+    let mut composite = vec![0u8; icon.bgra.len()];
+    let (br, bg, bb) = (bg_col.0 as u32, bg_col.1 as u32, bg_col.2 as u32);
+    for (src, dst) in icon.bgra.chunks_exact(4).zip(composite.chunks_exact_mut(4)) {
+        let a = src[3] as u32;
+        let inv = 255 - a;
+        // Premultiplied BGRA over solid bg_col
+        dst[0] = (src[0] as u32 + (bb * inv + 127) / 255).min(255) as u8;
+        dst[1] = (src[1] as u32 + (bg * inv + 127) / 255).min(255) as u8;
+        dst[2] = (src[2] as u32 + (br * inv + 127) / 255).min(255) as u8;
+        dst[3] = 255;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: icon.w,
+            biHeight: -icon.h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let dst_w = (r.2 - r.0).max(1);
+    let dst_h = (r.3 - r.1).max(1);
+    let scale = (dst_w as f32 / icon.w as f32).min(dst_h as f32 / icon.h as f32);
+    let draw_w = ((icon.w as f32 * scale).round() as i32).max(1);
+    let draw_h = ((icon.h as f32 * scale).round() as i32).max(1);
+    let dx = r.0 + (dst_w - draw_w) / 2;
+    let dy = r.1 + (dst_h - draw_h) / 2;
+    let _ = StretchDIBits(
+        hdc,
+        dx,
+        dy,
+        draw_w,
+        draw_h,
+        0,
+        0,
+        icon.w,
+        icon.h,
+        Some(composite.as_ptr() as *const _),
+        &bmi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    true
+}
+
 /// Shows the Price Check popup docked right to the left of the Inventory panel.
 pub fn show_price_check_popup(
     item: ParsedItem,
@@ -711,6 +915,7 @@ pub fn show_price_check_popup(
     league: String,
     rates: CurrencyRates,
     auto_search_trade2: bool,
+    unid_candidates: Vec<UniqueCandidate>,
 ) {
     // Preserve user's last dropdown choices (default: Instant Buyout Only)
     let prev_opts = PC_STATE
@@ -724,6 +929,10 @@ pub fn show_price_check_popup(
     } else {
         SearchPreset::QuickPrice
     };
+    let show_picker = unid_candidates.len() >= 2;
+    if show_picker {
+        spawn_fetch_candidate_icons(&unid_candidates);
+    }
     let state = PopupState {
         item: Some(item),
         local_price,
@@ -732,7 +941,7 @@ pub fn show_price_check_popup(
         opts: prev_opts,
         active_preset: initial_preset,
         open_dd: OpenDropdown::None,
-        search: if auto_search_trade2 {
+        search: if auto_search_trade2 && !show_picker {
             SearchStatus::Loading
         } else {
             SearchStatus::Idle
@@ -741,6 +950,7 @@ pub fn show_price_check_popup(
         list_scroll: 0,
         mods_split_y: 360,
         copied_flash: false,
+        unid_candidates: if show_picker { unid_candidates } else { Vec::new() },
     };
     *PC_STATE.lock().unwrap() = Some(state);
 
@@ -751,7 +961,7 @@ pub fn show_price_check_popup(
         }
     }
 
-    if auto_search_trade2 {
+    if auto_search_trade2 && !show_picker {
         spawn_trade2_search();
     }
 }
@@ -968,6 +1178,114 @@ unsafe fn paint_popup(hwnd: HWND) {
     );
 
     let mut y = 50;
+
+    // Disambiguation picker for Unidentified Uniques with multiple possible items on this base
+    if !state.unid_candidates.is_empty() {
+        let box_r = (14, y, cw - 14, y + 48);
+        draw_round(hdc, box_r, 7, p.gold_fill, p.gold);
+        SelectObject(hdc, f_sub);
+        SetTextColor(hdc, rgb(p.gold_bright));
+        draw_text(
+            hdc,
+            &format!("¿Qué {} sin identificar es?", item.base_type),
+            (box_r.0 + 12, box_r.1 + 5, box_r.2 - 12, box_r.1 + 25),
+            DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
+        SelectObject(hdc, f_small);
+        SetTextColor(hdc, rgb(p.text_soft));
+        draw_text(
+            hdc,
+            "Elige el dibujo del objeto para tasarlo sin identificar",
+            (box_r.0 + 12, box_r.1 + 25, box_r.2 - 12, box_r.3 - 4),
+            DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+        );
+        y += 56;
+
+        let cols = 2;
+        let gap = 8;
+        let card_w = (cw - 28 - gap) / cols;
+        let card_h = 56;
+        let max_rows_fit = ((ch - 64 - y) / (card_h + 8)).max(1) as usize;
+        let max_items = max_rows_fit * (cols as usize);
+        for (idx, cand) in state.unid_candidates.iter().take(max_items).enumerate() {
+            let col = (idx as i32) % cols;
+            let row = (idx as i32) / cols;
+            let cx = 14 + col * (card_w + gap);
+            let cy = y + row * (card_h + 8);
+            let cr = (cx, cy, cx + card_w, cy + card_h);
+            let act = HitAction::PickUnidCandidate(idx);
+            let is_h = hover == Some(act);
+            let card_bg = if is_h { p.row_hov } else { p.card };
+            draw_round(
+                hdc,
+                cr,
+                7,
+                card_bg,
+                if is_h { p.gold } else { p.border },
+            );
+            let icon_r = (cr.0 + 8, cr.1 + 7, cr.0 + 50, cr.3 - 7);
+            draw_round(hdc, icon_r, 5, p.input, p.border_subtle);
+            if !draw_cached_icon(hdc, (icon_r.0 + 2, icon_r.1 + 2, icon_r.2 - 2, icon_r.3 - 2), cand.icon_url.as_deref(), p.input) {
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.text_faint));
+                draw_text(hdc, "...", icon_r, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+            }
+            SelectObject(hdc, f_sub);
+            SetTextColor(hdc, rgb((236, 152, 86)));
+            draw_text(
+                hdc,
+                &cand.name,
+                (icon_r.2 + 10, cr.1 + 6, cr.2 - 8, cr.3 - 6),
+                DT_LEFT.0 | DT_VCENTER.0 | DT_WORDBREAK.0 | DT_END_ELLIPSIS.0,
+            );
+            hits.push((cr, act));
+        }
+
+        let shown_rows = ((state.unid_candidates.len().min(max_items) + 1) / 2) as i32;
+        let all_y = y + shown_rows * (card_h + 8) + 4;
+        let all_r = (14, all_y, cw - 14, all_y + 32);
+        let is_all_h = hover == Some(HitAction::PickUnidAll);
+        draw_round(
+            hdc,
+            all_r,
+            7,
+            if is_all_h { p.cyan_fill } else { p.input },
+            if is_all_h { p.cyan } else { p.border },
+        );
+        SelectObject(hdc, f_small);
+        SetTextColor(hdc, rgb(if is_all_h { p.cyan_bright } else { p.text_soft }));
+        draw_text(
+            hdc,
+            &format!("Buscar todos los {} sin identificar", item.base_type),
+            all_r,
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+        );
+        hits.push((all_r, HitAction::PickUnidAll));
+
+        *PC_HITS.lock().unwrap() = hits.clone();
+        if let Some(focused_act) = *PC_FOCUS.lock().unwrap() {
+            if let Some((r, _)) = hits.iter().find(|(_, a)| *a == focused_act) {
+                let fr = ((r.0 - 2).max(1), (r.1 - 2).max(1), (r.2 + 2).min(cw - 1), (r.3 + 2).min(ch - 1));
+                let ring_br = CreateSolidBrush(rgb((255, 224, 110)));
+                let _ = FillRect(hdc, &RECT { left: fr.0, top: fr.1, right: fr.2, bottom: fr.1 + 2 }, ring_br);
+                let _ = FillRect(hdc, &RECT { left: fr.0, top: fr.3 - 2, right: fr.2, bottom: fr.3 }, ring_br);
+                let _ = FillRect(hdc, &RECT { left: fr.0, top: fr.1, right: fr.0 + 2, bottom: fr.3 }, ring_br);
+                let _ = FillRect(hdc, &RECT { left: fr.2 - 2, top: fr.1, right: fr.2, bottom: fr.3 }, ring_br);
+                let _ = DeleteObject(ring_br);
+            }
+        }
+        let _ = BitBlt(hdc_win, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+        SelectObject(hdc, old_font);
+        SelectObject(hdc, old_bmp);
+        let _ = DeleteObject(f_title);
+        let _ = DeleteObject(f_sub);
+        let _ = DeleteObject(f_body);
+        let _ = DeleteObject(f_small);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(hdc);
+        let _ = EndPaint(hwnd, &ps);
+        return;
+    }
 
     // Phase 1: Instant poe.ninja banner (when matched)
     if let Some(ref lp) = state.local_price {
@@ -1817,6 +2135,7 @@ unsafe extern "system" fn pc_wnd_proc(
         WM_APP_SHOW_PC => {
             hide_preview_window();
             *PC_FOCUS.lock().unwrap() = None;
+            *PC_OPENED_AT.lock().unwrap() = Some(std::time::Instant::now());
             reposition_popup_beside_inventory(hwnd);
             PC_VISIBLE.store(true, Ordering::SeqCst);
             let _ = InvalidateRect(hwnd, None, false);
@@ -2269,6 +2588,22 @@ unsafe fn execute_hit_action(hwnd: HWND, action: HitAction, from_gamepad: bool) 
                                         }
                                         trigger_search = true;
                                     }
+                                }
+                                HitAction::PickUnidCandidate(idx) => {
+                                    if let Some(cand) = st.unid_candidates.get(idx).cloned() {
+                                        st.unid_candidates.clear();
+                                        if let Some(ref mut it) = st.item {
+                                            it.selected_unique_name = Some(cand.name.clone());
+                                            it.selected_unique_icon_key = cand.icon_key.clone();
+                                        }
+                                        *PC_FOCUS.lock().unwrap() = None;
+                                        trigger_search = true;
+                                    }
+                                }
+                                HitAction::PickUnidAll => {
+                                    st.unid_candidates.clear();
+                                    *PC_FOCUS.lock().unwrap() = None;
+                                    trigger_search = true;
                                 }
                                 HitAction::Preset(pr) => {
                                     st.active_preset = pr;

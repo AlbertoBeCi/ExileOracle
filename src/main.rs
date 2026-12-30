@@ -350,12 +350,20 @@ fn main() {
             if let Ok(sdb) = stats_db.read() {
                 sdb.bind_item_mods(&mut item);
             }
-            let (local_price, league, rates) = {
+            let (local_price, league, rates, unid_candidates) = {
                 let g = db_ref.read().unwrap();
+                let cands = if item.rarity == item_price_check::ItemRarity::Unique
+                    && item.unidentified
+                {
+                    g.find_uniques_by_base(&item.base_type)
+                } else {
+                    Vec::new()
+                };
                 (
                     item_price_check::lookup_local_price(&item, &g),
                     g.cache.league.clone(),
                     g.cache.rates.clone(),
+                    cands,
                 )
             };
             let title = item.display_title();
@@ -368,7 +376,14 @@ fn main() {
                         | item_price_check::ItemRarity::Gem
                 ) || local_price.is_none());
 
-            price_check_ui::show_price_check_popup(item, local_price, league, rates, auto_search);
+            price_check_ui::show_price_check_popup(
+                item,
+                local_price,
+                league,
+                rates,
+                auto_search,
+                unid_candidates,
+            );
             set_status_and_log(
                 &gui_ref,
                 StatusKind::Ready,
@@ -422,7 +437,10 @@ fn main() {
             let forced = force_ref.swap(false, Ordering::Relaxed);
             let stale = db_ref
                 .read()
-                .map(|d| d.is_stale(cfg_clone.refresh_interval_secs))
+                .map(|d| {
+                    d.is_stale(cfg_clone.refresh_interval_secs)
+                        || d.cache.unique_bases.is_empty()
+                })
                 .unwrap_or(true);
 
             if forced || stale {
@@ -505,6 +523,7 @@ fn main() {
             let mut pinned_is_temple = false;
             let mut pinned_at = Instant::now();
             let mut prev_input_down = false;
+            let mut prev_pc_lbtn = false;
             let mut prev_lbutton_down = false;
             let mut last_card_ys: Vec<i32> = Vec::new();
             let mut pending_card_check_at: Option<Instant> = None;
@@ -603,6 +622,15 @@ fn main() {
                 prev_mods = cur_mods;
                 prev_pad = cur_pad;
                 prev_nav = cur_nav;
+
+                let cur_pc_lbtn = capture::is_lbutton_down();
+                if cur_pc_lbtn
+                    && !prev_pc_lbtn
+                    && price_check_ui::should_dismiss_on_outside_click()
+                {
+                    price_check_ui::hide_price_check_popup();
+                }
+                prev_pc_lbtn = cur_pc_lbtn;
 
                 if pinned_until_click {
                     thread::sleep(Duration::from_millis(30));

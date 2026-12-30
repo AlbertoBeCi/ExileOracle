@@ -377,6 +377,7 @@ mod tests {
                 exalted_per_divine: 150.0,
                 chaos_per_divine: 25.0,
             },
+            unique_bases: Default::default(),
             items: vec![
                 PriceItem {
                     id: "alch".into(),

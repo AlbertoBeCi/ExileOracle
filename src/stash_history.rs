@@ -744,6 +744,7 @@ mod tests {
                 chaos_per_divine: 20.0,
             },
             items: vec![],
+            unique_bases: Default::default(),
             stash_items: vec![
                 PriceItem {
                     id: "c".into(),

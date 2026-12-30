@@ -1044,6 +1044,7 @@ mod tests {
                 chaos_per_divine: 25.0,
             },
             items: vec![],
+            unique_bases: Default::default(),
             stash_items: vec![
                 PriceItem {
                     id: "exalted".into(),
@@ -1240,6 +1241,7 @@ mod tests {
                 chaos_per_divine: 24.0,
             },
             items: vec![],
+            unique_bases: Default::default(),
             stash_items: vec![PriceItem {
                 id: "unique-boots".into(),
                 name: "Luminous Pace".into(),
@@ -1390,6 +1392,7 @@ mod tests {
                 chaos_per_divine: 25.0,
             },
             items: vec![],
+            unique_bases: Default::default(),
             stash_items: vec![PriceItem {
                 id: "breachstone".into(),
                 name: "Breachstone".into(),
@@ -1489,6 +1492,7 @@ mod tests {
                 chaos_per_divine: 25.0,
             },
             items: vec![],
+            unique_bases: Default::default(),
             stash_items: vec![
                 PriceItem {
                     id: "ataluis-bloodletting".into(),

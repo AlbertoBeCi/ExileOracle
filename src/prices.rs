@@ -57,6 +57,26 @@ pub struct PriceItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UniqueCandidate {
+    pub name: String,
+    pub base_type: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon_key: Option<String>,
+}
+
+pub fn extract_icon_key(url: &str) -> Option<String> {
+    let clean = url.split('?').next().unwrap_or(url).trim();
+    let last = clean.rsplit('/').next().unwrap_or("").trim();
+    if last.is_empty() {
+        None
+    } else {
+        Some(last.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PriceCache {
     pub league: String,
     pub updated_at_unix: i64,
@@ -66,6 +86,9 @@ pub struct PriceCache {
     /// Full PoE 2 Exchange catalog (all 13 categories) used for public Stash Tab valuation.
     #[serde(default)]
     pub stash_items: Vec<PriceItem>,
+    /// Unique item possibilities grouped by normalized `base_type` (for unidentified unique disambiguation).
+    #[serde(default)]
+    pub unique_bases: HashMap<String, Vec<UniqueCandidate>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +161,8 @@ struct StashUniqueLine {
     listing_count: u32,
     #[serde(default)]
     corrupted: bool,
+    #[serde(default)]
+    icon: String,
 }
 
 pub struct PriceDb {
@@ -205,6 +230,14 @@ impl PriceDb {
             return self.cache.items.get(idx);
         }
         None
+    }
+
+    pub fn find_uniques_by_base(&self, base_type: &str) -> Vec<UniqueCandidate> {
+        let norm = normalize_name(base_type);
+        if norm.is_empty() {
+            return Vec::new();
+        }
+        self.cache.unique_bases.get(&norm).cloned().unwrap_or_default()
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -524,6 +557,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
 
     // Also fetch all PoE 2 stash overview categories (uniques, relics, precursor tablets)
     let mut unique_scores: HashMap<String, (bool, bool, u32)> = HashMap::new();
+    let mut unique_bases_dedup: HashMap<String, HashMap<String, UniqueCandidate>> = HashMap::new();
     for &cat in UNIQUE_STASH_CATEGORIES {
         let url = format!(
             "https://poe.ninja/poe2/api/economy/stash/current/item/overview?league={encoded_league}&type={cat}"
@@ -545,10 +579,37 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
         let div_rate = rates.get("divine").copied().unwrap_or(0.0);
 
         for line in &data.lines {
-            let label = if !line.name.trim().is_empty() {
-                line.name.trim()
+            let u_name = line.name.trim();
+            let u_base = line.base_type.trim();
+            if cat != "PrecursorTablets" && !u_name.is_empty() && !u_base.is_empty() {
+                let base_key = normalize_name(u_base);
+                let name_key = normalize_name(u_name);
+                let icon_url = if line.icon.trim().is_empty() {
+                    None
+                } else {
+                    Some(line.icon.trim().to_string())
+                };
+                let icon_key = icon_url.as_deref().and_then(extract_icon_key);
+                let by_name = unique_bases_dedup.entry(base_key).or_default();
+                by_name
+                    .entry(name_key)
+                    .and_modify(|existing| {
+                        if existing.icon_url.is_none() && icon_url.is_some() {
+                            existing.icon_url = icon_url.clone();
+                            existing.icon_key = icon_key.clone();
+                        }
+                    })
+                    .or_insert_with(|| UniqueCandidate {
+                        name: u_name.to_string(),
+                        base_type: u_base.to_string(),
+                        icon_url,
+                        icon_key,
+                    });
+            }
+            let label = if !u_name.is_empty() {
+                u_name
             } else {
-                line.base_type.trim()
+                u_base
             };
             if label.is_empty() || line.primary_value <= 0.0 {
                 continue;
@@ -669,6 +730,12 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
     items.sort_by(|a, b| a.name.cmp(&b.name));
     let mut stash_items: Vec<PriceItem> = stash_dedup.into_values().collect();
     stash_items.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut unique_bases: HashMap<String, Vec<UniqueCandidate>> = HashMap::new();
+    for (base_key, by_name) in unique_bases_dedup {
+        let mut list: Vec<UniqueCandidate> = by_name.into_values().collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        unique_bases.insert(base_key, list);
+    }
 
     let now = Utc::now();
     let cache = PriceCache {
@@ -681,6 +748,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
         },
         items,
         stash_items,
+        unique_bases,
     };
 
     let tmp_path = cache_path.with_extension("json.tmp");
@@ -716,6 +784,7 @@ mod tests {
                 exalted_value: 1.7,
                 volume_primary_value: 50.0,
             }],
+            unique_bases: HashMap::new(),
             stash_items: vec![PriceItem {
                 id: "exalted".into(),
                 name: "Exalted Orb".into(),

@@ -445,6 +445,8 @@ pub struct ParsedItem {
     pub min_evasion: Option<u32>,
     pub min_es: Option<u32>,
     pub min_dps: Option<f64>,
+    pub selected_unique_name: Option<String>,
+    pub selected_unique_icon_key: Option<String>,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -461,6 +463,11 @@ pub fn max_affix_slots_for_class(item_class: &str) -> u32 {
 
 impl ParsedItem {
     pub fn display_title(&self) -> String {
+        if self.unidentified {
+            if let Some(ref uname) = self.selected_unique_name {
+                return format!("{uname} — {}", self.base_type);
+            }
+        }
         if !self.name.is_empty() && self.name != self.base_type {
             format!("{} — {}", self.name, self.base_type)
         } else if !self.name.is_empty() {
@@ -1425,6 +1432,8 @@ pub fn parse_poe2_clipboard(raw: &str) -> Option<ParsedItem> {
         min_evasion,
         min_es,
         min_dps,
+        selected_unique_name: None,
+        selected_unique_icon_key: None,
         mods: all_mods,
     })
 }
@@ -1795,7 +1804,15 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
     query.insert("status".into(), json!({ "option": opts.mode.api_status() }));
 
     if item.unidentified {
-        // Unidentified items only have a base type — never send `name` (Trade 2 returns HTTP 400)
+        // Unidentified items only have a base type — never send `name` while searching unidentified
+        // (Trade 2 returns HTTP 400). If user switched to Identified/Any after picking a unique candidate, send `name`.
+        if item.filter_identified != IdentifiedFilter::Unidentified {
+            if let Some(ref uname) = item.selected_unique_name {
+                if !uname.is_empty() && uname != &item.base_type {
+                    query.insert("name".into(), json!(uname));
+                }
+            }
+        }
         if !item.base_type.is_empty() {
             query.insert("type".into(), json!(item.base_type));
         }
@@ -2775,12 +2792,16 @@ pub fn query_trade2_for_item(
         url_encode(league),
         url_encode(&query_id)
     );
+    let filter_by_icon = item.unidentified
+        && item.filter_identified == IdentifiedFilter::Unidentified
+        && item.selected_unique_icon_key.is_some();
+    let max_fetch_ids = if filter_by_icon { 50 } else { 20 };
     let ids: Vec<String> = body
         .get("result")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .take(20)
+                .take(max_fetch_ids)
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
@@ -2860,6 +2881,19 @@ pub fn query_trade2_for_item(
                     .unwrap_or("")
                     .to_string();
                 let item_json = entry.get("item");
+                if filter_by_icon {
+                    if let Some(ref wanted_key) = item.selected_unique_icon_key {
+                        let entry_icon = item_json
+                            .and_then(|i| i.get("icon"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let entry_key = crate::prices::extract_icon_key(entry_icon)
+                            .unwrap_or_default();
+                        if !entry_key.eq_ignore_ascii_case(wanted_key) {
+                            continue;
+                        }
+                    }
+                }
                 let ilvl = item_json
                     .and_then(|i| i.get("ilvl"))
                     .and_then(|v| v.as_u64())
@@ -3397,6 +3431,34 @@ Shift click to unstack.";
         assert_eq!(item.name, "Simulacrum Splinter");
         assert_eq!(item.base_type, "Simulacrum Splinter");
         assert_eq!(item.stack_size, 11);
+    }
+
+    #[test]
+    fn test_unidentified_selected_unique_candidate_payload() {
+        let clip = "\
+Item Class: Jewel
+Rarity: Unique
+Diamond
+--------
+Item Level: 82
+--------
+Unidentified";
+        let mut item = parse_poe2_clipboard(clip).expect("parsed unid diamond");
+        item.selected_unique_name = Some("Prism of Belief".to_string());
+        item.selected_unique_icon_key = Some("SacredFlameJewel.png".to_string());
+        assert_eq!(item.display_title(), "Prism of Belief — Diamond");
+
+        // While Unidentified, must NOT send `name` (only `type: "Diamond"` + `identified: false`)
+        let s_unid = serde_json::to_string(&build_item_search_payload(&item, SearchOptions::default())).unwrap();
+        assert!(!s_unid.contains(r#""name":"#));
+        assert!(s_unid.contains(r#""type":"Diamond""#));
+        assert!(s_unid.contains(r#""identified":{"option":"false"}"#));
+
+        // When switched to Identified, sends `name: "Prism of Belief"` + `identified: true`
+        item.filter_identified = IdentifiedFilter::Identified;
+        let s_id = serde_json::to_string(&build_item_search_payload(&item, SearchOptions::default())).unwrap();
+        assert!(s_id.contains(r#""name":"Prism of Belief""#));
+        assert!(s_id.contains(r#""identified":{"option":"true"}"#));
     }
 
     #[test]
