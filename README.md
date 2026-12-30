@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="ExileOracle — Path of Exile 2 Companion" width="100%">
+  <img src="assets/exileoracle_banner.jpg" alt="ExileOracle — Path of Exile 2 Companion" width="100%">
 </p>
 
 <p align="center">
