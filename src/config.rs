@@ -51,7 +51,7 @@ impl Default for Config {
             account_name: String::new(),
             stash_tab_name: "runepoe".to_string(),
             excluded_stash_tabs: "uniques, únicos, unique".to_string(),
-            theme: "obsidian".to_string(),
+            theme: "exileoracle".to_string(),
             font_family: "Segoe UI".to_string(),
             font_bold: false,
             font_size_delta: 0,

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_REPO: &str = "AlbertoBeCi/RunePOE2";
+pub const DEFAULT_REPO: &str = "AlbertoBeCi/ExileOracle";
 
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
@@ -66,7 +66,7 @@ pub fn check_and_apply_update(repo: &str, auto_apply: bool) -> Result<bool, Stri
     }
 
     let client = Client::builder()
-        .user_agent(format!("RunePolle/{CURRENT_VERSION}"))
+        .user_agent(format!("ExileOracle/{CURRENT_VERSION}"))
         .timeout(Duration::from_secs(6))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -93,7 +93,13 @@ pub fn check_and_apply_update(repo: &str, auto_apply: bool) -> Result<bool, Stri
     let asset = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("runepolle.exe"))
+        .find(|a| a.name.eq_ignore_ascii_case("ExileOracle.exe"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("runepolle.exe"))
+        })
         .or_else(|| {
             release
                 .assets
@@ -116,7 +122,7 @@ pub fn check_and_apply_update(repo: &str, auto_apply: bool) -> Result<bool, Stri
     );
 
     let dl_client = Client::builder()
-        .user_agent(format!("RunePolle/{CURRENT_VERSION}"))
+        .user_agent(format!("ExileOracle/{CURRENT_VERSION}"))
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;

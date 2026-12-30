@@ -1,19 +1,22 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="RunePOE2 — Path of Exile 2 Companion Overlay" width="100%">
+  <img src="assets/banner.jpg" alt="ExileOracle — Path of Exile 2 Companion" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/AlbertoBeCi/RunePOE2/releases/latest">
-    <img src="https://img.shields.io/github/v/release/AlbertoBeCi/RunePOE2?style=for-the-badge&color=d4af37&labelColor=101218" alt="Latest Release">
+  <a href="https://github.com/AlbertoBeCi/ExileOracle/releases/latest">
+    <img src="https://img.shields.io/github/v/release/AlbertoBeCi/ExileOracle?style=for-the-badge&color=d4af37&labelColor=101218" alt="Latest Release">
   </a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&labelColor=101218" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/Rust-Native-dea584?style=for-the-badge&labelColor=101218" alt="Rust">
   <img src="https://img.shields.io/badge/RAM-~30%20MB-22c55e?style=for-the-badge&labelColor=101218" alt="Low RAM">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-b8293d?style=for-the-badge&labelColor=101218" alt="MIT License">
+  </a>
 </p>
 
 ---
 
-Aplicación nativa y ligera en **Rust** para Windows (~30 MB de RAM, 0 % CPU en reposo) pensada como compañero todo-en-uno para **Path of Exile 2**:
+**ExileOracle** es una aplicación nativa y ligera en **Rust** para Windows (~30 MB de RAM, 0 % CPU en reposo) pensada como compañero todo-en-uno para **Path of Exile 2**:
 
 - **💎 Price Check instantáneo (`Ctrl + D` o botón de mando como `L3`)**: Tasa cualquier objeto bajo el cursor desde cualquier pestaña o dentro del juego, con búsqueda directa en **Trade 2** y precios instantáneos de `poe.ninja`.
 - **🔍 Selector visual de Únicos sin identificar**: Cuando un único sin identificar tiene varias posibilidades en la misma base (como *Diamond*, *Heavy Belt*, *Linen Belt*, etc.), muestra una ventana con el dibujo oficial de cada opción para elegirlo y tasarlo sin tener que identificarlo (o cambiar a *Identificado* con un clic).
@@ -26,14 +29,14 @@ Aplicación nativa y ligera en **Rust** para Windows (~30 MB de RAM, 0 % CPU en 
   - Escanea con **Windows OCR** las recompensas de *Runeshape Combinations* (Expedition) y marca la mejor opción.
   - Calcula la ruta más rápida sobre el tablero 9×9 en la consola del Templo.
 - **🎮 Soporte para Mando (Xbox) y Teclado**: Navegación completa por los filtros y botones del Price Check con D-Pad / Joystick (`A` para activar, `B` para cerrar, `L3` u otro botón configurable para tasar) y cierre automático al pulsar fuera de la ventana.
-- **🎨 Personalización**: 4 temas (*Negro y oro*, *Rosa y lila*, *Negro y ámbar*, *Lima, rosa y azul neón*), 5 fuentes (incluyendo **Enigmatic** integrada), negrita, tamaño ajustable y formato de divisas (`Div/Ex/Cha`, `Divine/Exalted/Chaos` o `D/E/C`).
+- **🎨 Personalización y Estilo Vaal**: nuevo diseño por defecto **ExileOracle** (piedra obsidiana tallada, botones metálicos en oro envejecido y carmesí rubí) más 4 temas clásicos (*Obsidiana*, *Sakura*, *Naranja Oscuro*, *Cyber Neón*), 5 fuentes (incluyendo **Enigmatic** integrada), negrita, tamaño ajustable y formato de divisas (`Div/Ex/Cha`, `Divine/Exalted/Chaos` o `D/E/C`).
 
 ## Requisitos
 - Windows 10 / 11 (usa **Windows OCR** nativo y Win32 GDI; no requiere instalar Tesseract ni dependencias externas).
 - *Path of Exile 2* en modo **Ventana sin bordes (Windowed Fullscreen)** para que los overlays se dibujen encima del juego.
 
 ## Uso rápido
-Descarga `runepolle.exe` desde la [última release](https://github.com/AlbertoBeCi/RunePOE2/releases/latest) y ejecútalo directamente (no necesita instalación).
+Descarga `ExileOracle.exe` desde la [última release](https://github.com/AlbertoBeCi/ExileOracle/releases/latest) y ejecútalo directamente (no necesita instalación).
 
 ### Atajos por defecto (personalizables en Ajustes)
 - **`Ctrl + D`** (o botón de mando configurable): Price Check del objeto bajo el cursor.
@@ -45,12 +48,15 @@ Descarga `runepolle.exe` desde la [última release](https://github.com/AlbertoBe
 ### Comandos útiles (opcional desde terminal)
 - Actualizar solo la caché de precios (`prices_cache.json`):
   ```powershell
-  .\target\release\runepolle.exe --refresh-only
+  .\target\release\ExileOracle.exe --refresh-only
   ```
 - Probar la detección OCR sobre una imagen local:
   ```powershell
-  .\target\release\runepolle.exe --test-image ruta\a\captura.jpg
+  .\target\release\ExileOracle.exe --test-image ruta\a\captura.jpg
   ```
 
 ## Auto-actualización
-Al abrir `runepolle.exe` (o al pulsar **`F10`** / **Actualizar** en Ajustes), comprueba automáticamente si existe una versión más nueva en `AlbertoBeCi/RunePOE2`, descarga el nuevo ejecutable y se reinicia sin perder tu configuración.
+Al abrir `ExileOracle.exe` (o al pulsar **`F10`** / **Actualizar** en Ajustes), comprueba automáticamente si existe una versión más nueva, descarga el nuevo ejecutable y se reinicia sin perder tu configuración.
+
+## Licencia
+Distribuido bajo licencia **MIT** — consulta [LICENSE](LICENSE). *Fan project, not affiliated with Grinding Gear Games.*

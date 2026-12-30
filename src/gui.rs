@@ -24,11 +24,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, HICON, IDC_HAND, SW_SHOW, WM_APP,
-    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, LoadCursorW, LoadIconW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, DI_NORMAL, HICON,
+    IDC_HAND, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -160,10 +160,11 @@ const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
 const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 234, 968, 264); // ID 20
 const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 330, 720, 360); // ID 40
 const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 372, 720, 402); // ID 41
-const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (236, 478, 364, 524); // ID 80
-const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (372, 478, 500, 524); // ID 81
-const BTN_THEME_EMBER: (i32, i32, i32, i32) = (508, 478, 636, 524); // ID 89
-const BTN_THEME_CYBER: (i32, i32, i32, i32) = (644, 478, 772, 524); // ID 90
+const BTN_THEME_ORACLE: (i32, i32, i32, i32) = (236, 478, 338, 524); // ID 92
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (344, 478, 446, 524); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (452, 478, 554, 524); // ID 81
+const BTN_THEME_EMBER: (i32, i32, i32, i32) = (560, 478, 662, 524); // ID 89
+const BTN_THEME_CYBER: (i32, i32, i32, i32) = (668, 478, 774, 524); // ID 90
 const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (784, 478, 988, 524); // ID 88
 const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 5] = [
     (236, 558, 308, 588),
@@ -189,15 +190,7 @@ unsafe fn draw_round_box(
     fill: (u8, u8, u8),
     border: (u8, u8, u8),
 ) {
-    let br = CreateSolidBrush(rgb(fill));
-    let pen = CreatePen(PS_SOLID, 1, rgb(border));
-    let ob = SelectObject(hdc, br);
-    let op = SelectObject(hdc, pen);
-    let _ = RoundRect(hdc, l, t, r, b, radius, radius);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    let _ = DeleteObject(br);
-    let _ = DeleteObject(pen);
+    crate::vaal_ui::draw_styled_box(hdc, l, t, r, b, radius, fill, border);
 }
 
 unsafe fn fill_rect_rgb(hdc: HDC, l: i32, t: i32, r: i32, b: i32, fill: (u8, u8, u8)) {
@@ -392,7 +385,7 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
         RegisterClassExW(&wc);
 
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let title = format!("RunePOE2 v{}", crate::updater::CURRENT_VERSION);
+        let title = format!("ExileOracle v{}", crate::updater::CURRENT_VERSION);
         let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
 
         let hwnd = CreateWindowExW(
@@ -488,6 +481,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, FIELD_TAB_RECT) {
                 return Some(41);
+            }
+            if in_rect(x, y, BTN_THEME_ORACLE) {
+                return Some(92);
             }
             if in_rect(x, y, BTN_THEME_OBSIDIAN) {
                 return Some(80);
@@ -866,9 +862,10 @@ unsafe extern "system" fn gui_wnd_proc(
                                 crate::overlay::notify_suspend_hotkeys();
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
-                            80 | 81 | 89 | 90 => {
+                            80 | 81 | 89 | 90 | 92 => {
                                 cancel_capture_if_active();
                                 let chosen = match id {
+                                    92 => crate::theme::ThemeId::ExileOracle,
                                     81 => crate::theme::ThemeId::Sakura,
                                     89 => crate::theme::ThemeId::Ember,
                                     90 => crate::theme::ThemeId::CyberNeon,
@@ -1304,11 +1301,16 @@ unsafe fn paint_gui(hwnd: HWND) {
         pal.red,
     );
 
-    // Base themed canvas
-    fill_rect_rgb(hdc, 0, 0, cw, ch, C_BG);
-    // Sidebar background + bronze divider
-    fill_rect_rgb(hdc, 0, 0, SIDEBAR_W, ch, C_SIDEBAR);
-    draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER_SUBTLE, 1);
+    // Base themed canvas (Vaal carved stone texture in ExileOracle style, clean flat fill in classic themes)
+    if crate::theme::is_exile_oracle_style() {
+        crate::vaal_ui::draw_vaal_stone_bg(hdc, cw, ch, SIDEBAR_W);
+        draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER, 1);
+        draw_vline(hdc, SIDEBAR_W + 2, 0, ch, C_BORDER_SUBTLE, 1);
+    } else {
+        fill_rect_rgb(hdc, 0, 0, cw, ch, C_BG);
+        fill_rect_rgb(hdc, 0, 0, SIDEBAR_W, ch, C_SIDEBAR);
+        draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER_SUBTLE, 1);
+    }
 
     let font_brand = make_font(23, FW_BOLD.0 as i32, w!("Georgia"));
     let font_h1 = make_font(20, FW_SEMIBOLD.0 as i32, w!("Segoe UI"));
@@ -1321,13 +1323,19 @@ unsafe fn paint_gui(hwnd: HWND) {
     SetBkMode(hdc, TRANSPARENT);
     let old_font = SelectObject(hdc, font_brand);
 
-    // Sidebar brand header
+    // Sidebar brand header with embedded ExileOracle emblem + Vaal ornamental divider
+    if let Ok(hinst) = GetModuleHandleW(None) {
+        if let Ok(hico) = LoadIconW(hinst, PCWSTR(1 as *const u16)) {
+            let _ = DrawIconEx(hdc, 16, 17, hico, 30, 30, 0, None, DI_NORMAL);
+        }
+    }
     SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-    draw_text_line(hdc, "RunePOE2", 20, 18, SIDEBAR_W - 16, 46);
+    draw_text_line(hdc, "ExileOracle", 52, 16, SIDEBAR_W - 10, 44);
     SelectObject(hdc, font_small);
     SetTextColor(hdc, rgb(C_TEXT_FAINT));
-    draw_text_line(hdc, &format!("v{} · PoE 2 Companion", crate::updater::CURRENT_VERSION), 20, 44, SIDEBAR_W - 12, 62);
+    draw_text_line(hdc, &format!("v{} · PoE 2", crate::updater::CURRENT_VERSION), 52, 43, SIDEBAR_W - 10, 61);
     draw_hline(hdc, 18, SIDEBAR_W - 18, 70, C_BORDER_SUBTLE, 1);
+    draw_hline(hdc, SIDEBAR_W / 2 - 26, SIDEBAR_W / 2 + 26, 70, C_GOLD, 1);
 
     let active_view = *ACTIVE_VIEW.lock().unwrap();
     let hover = *HOVER_ID.lock().unwrap();
@@ -1351,8 +1359,8 @@ unsafe fn paint_gui(hwnd: HWND) {
         let is_act = active_view == view;
         let is_hov = hover == Some(id);
         let (acc, fill) = match view {
-            ActiveView::Temple => (C_CYAN, C_CYAN_FILL),
-            ActiveView::Stash => (C_JADE, C_JADE_FILL),
+            ActiveView::Temple | ActiveView::Runes => (C_CYAN, C_CYAN_FILL),
+            ActiveView::Stash if !crate::theme::is_exile_oracle_style() => (C_JADE, C_JADE_FILL),
             _ => (C_GOLD, C_GOLD_FILL),
         };
         let nav_bg = if is_act {
@@ -1404,13 +1412,13 @@ unsafe fn paint_gui(hwnd: HWND) {
         ActiveView::Settings => "Ajustes y atajos",
     };
     let page_accent = match active_view {
-        ActiveView::Temple => C_CYAN,
-        ActiveView::Stash => C_JADE,
+        ActiveView::Temple | ActiveView::Runes => C_CYAN,
+        ActiveView::Stash if !crate::theme::is_exile_oracle_style() => C_JADE,
         _ => C_GOLD,
     };
     let page_accent_fill = match active_view {
-        ActiveView::Temple => C_CYAN_FILL,
-        ActiveView::Stash => C_JADE_FILL,
+        ActiveView::Temple | ActiveView::Runes => C_CYAN_FILL,
+        ActiveView::Stash if !crate::theme::is_exile_oracle_style() => C_JADE_FILL,
         _ => C_GOLD_FILL,
     };
 
@@ -1754,7 +1762,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
                 draw_text_centered(
                     hdc,
-                    "Valorar todo (públicas)",
+                    "Valorar Todo",
                     BTN_SCAN_ALL.0 + 4,
                     BTN_SCAN_ALL.1,
                     BTN_SCAN_ALL.2 - 4,
@@ -2018,7 +2026,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             ActiveView::Runes => {
                 draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
-                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
                 draw_text_line(hdc, "Último escaneo · Runeshape Combinations", SIDEBAR_W + 42, 96, 990, 120);
                 draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
                 let mut y = 138;
@@ -2030,11 +2038,12 @@ unsafe fn paint_gui(hwnd: HWND) {
                     for line in st.last_rows.iter().take(16) {
                         let is_best = line.contains("[BEST]");
                         if is_best {
-                            draw_round_box(hdc, SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22, 4, C_GOLD_FILL, C_GOLD_BRIGHT);
+                            draw_round_box(hdc, SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22, 4, C_CYAN_FILL, C_CYAN);
                             SelectObject(hdc, font_small);
-                            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                            SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
                             draw_text_centered(hdc, "BEST", SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22);
                             SelectObject(hdc, font_bold);
+                            SetTextColor(hdc, rgb(C_TEXT));
                             draw_text_line(hdc, &line.replace("[BEST]", "").trim().to_string(), SIDEBAR_W + 98, y, 990, y + 24);
                         } else {
                             SelectObject(hdc, font_body);
@@ -2184,7 +2193,7 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 for (id, rect, lbl) in [
                     (1usize, BTN_REFRESH, format!("Actualizar precios ({})", hk.refresh)),
-                    (2usize, BTN_UPDATE, format!("Actualizar RunePOE2 ({})", hk.update)),
+                    (2usize, BTN_UPDATE, format!("Actualizar ExileOracle ({})", hk.update)),
                 ] {
                     let is_hov = hover == Some(id);
                     draw_round_box(
@@ -2244,11 +2253,21 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let active_theme = crate::theme::active_theme_id();
                 for (btn_id, tid, rect, title, subtitle, sw1, sw2, sw3) in [
                     (
+                        92usize,
+                        crate::theme::ThemeId::ExileOracle,
+                        BTN_THEME_ORACLE,
+                        "ExileOracle",
+                        "Reliquia Vaal",
+                        crate::theme::PALETTE_EXILE_ORACLE.bg,
+                        crate::theme::PALETTE_EXILE_ORACLE.gold,
+                        crate::theme::PALETTE_EXILE_ORACLE.cyan,
+                    ),
+                    (
                         80usize,
                         crate::theme::ThemeId::Obsidian,
                         BTN_THEME_OBSIDIAN,
                         "Obsidiana",
-                        "Negro y oro",
+                        "Clásico",
                         crate::theme::PALETTE_OBSIDIAN.bg,
                         crate::theme::PALETTE_OBSIDIAN.gold,
                         crate::theme::PALETTE_OBSIDIAN.cyan,
@@ -2397,7 +2416,11 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let thumb_x = track_l + ((track_r - track_l) as f32 * ratio).round() as i32;
                 draw_round_box(hdc, track_l, track_y - 3, track_r, track_y + 3, 3, C_INPUT, C_BORDER_SUBTLE);
                 draw_round_box(hdc, track_l, track_y - 3, thumb_x.max(track_l + 4), track_y + 3, 3, C_GOLD, C_GOLD);
-                draw_round_box(hdc, thumb_x - 7, track_y - 7, thumb_x + 7, track_y + 7, 7, C_GOLD_BRIGHT, C_GOLD);
+                if crate::theme::is_exile_oracle_style() {
+                    crate::vaal_ui::draw_vaal_diamond(hdc, thumb_x, track_y, 7, C_GOLD_BRIGHT, C_GOLD);
+                } else {
+                    draw_round_box(hdc, thumb_x - 7, track_y - 7, thumb_x + 7, track_y + 7, 7, C_GOLD_BRIGHT, C_GOLD);
+                }
             }
         }
     }
@@ -2407,7 +2430,7 @@ unsafe fn paint_gui(hwnd: HWND) {
     SelectObject(hdc, font_small);
     SetTextColor(hdc, rgb(C_TEXT_FAINT));
     draw_text_line(hdc, "PoE 2 en Ventana sin bordes", SIDEBAR_W + 24, ch - 26, 520, ch - 2);
-    draw_text_right(hdc, "Ctrl+Shift+Q salir  |  AlbertoBeCi/RunePOE2", 520, ch - 26, cw - 20, ch - 2);
+    draw_text_right(hdc, "Ctrl+Shift+Q salir  |  ExileOracle", 520, ch - 26, cw - 20, ch - 2);
 
     SelectObject(hdc, old_font);
     let _ = DeleteObject(font_brand);

@@ -1,8 +1,12 @@
 [package]
 name = "runepolle"
-version = "1.4.3"
+version = "1.4.4"
 edition = "2021"
-description = "PoE 2 Expedition Runeshape Combinations price overlay using poe.ninja and Windows OCR"
+description = "ExileOracle — Path of Exile 2 Market, Stash & Endgame Companion"
+
+[[bin]]
+name = "ExileOracle"
+path = "src/main.rs"
 
 [build-dependencies]
 winresource = "0.1"

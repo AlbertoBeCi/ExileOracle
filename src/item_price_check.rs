@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const TRADE_UA: &str = "RunePOE2/1.2.0 (contact: github.com/AlbertoBeCi/RunePOE2)";
+const TRADE_UA: &str = "ExileOracle/1.4.4 (contact: github.com/AlbertoBeCi/ExileOracle)";
 const STATS_CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

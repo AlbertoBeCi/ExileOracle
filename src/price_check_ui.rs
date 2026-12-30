@@ -228,15 +228,7 @@ unsafe fn draw_round(
     fill: (u8, u8, u8),
     border: (u8, u8, u8),
 ) {
-    let br = CreateSolidBrush(rgb(fill));
-    let pen = CreatePen(PS_SOLID, 1, rgb(border));
-    let ob = SelectObject(hdc, br);
-    let op = SelectObject(hdc, pen);
-    let _ = RoundRect(hdc, r.0, r.1, r.2, r.3, rad, rad);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    let _ = DeleteObject(br);
-    let _ = DeleteObject(pen);
+    crate::vaal_ui::draw_styled_box(hdc, r.0, r.1, r.2, r.3, rad, fill, border);
 }
 
 unsafe fn draw_text(hdc: HDC, text: &str, r: (i32, i32, i32, i32), flags: u32) {
@@ -334,7 +326,7 @@ pub fn create_price_check_window() -> Result<(), String> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
-            w!("RunePOE2 Price Check"),
+            w!("ExileOracle Price Check"),
             WS_POPUP,
             200,
             100,
@@ -363,7 +355,7 @@ pub fn create_price_check_window() -> Result<(), String> {
         let pv_hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             pv_class,
-            w!("RunePOE2 Item Preview"),
+            w!("ExileOracle Item Preview"),
             WS_POPUP,
             0,
             0,
@@ -816,7 +808,7 @@ fn spawn_fetch_candidate_icons(candidates: &[UniqueCandidate]) {
             );
         }
         let Ok(client) = reqwest::blocking::Client::builder()
-            .user_agent("RunePOE2/1.4")
+            .user_agent("ExileOracle/1.4")
             .timeout(std::time::Duration::from_secs(8))
             .build()
         else {
@@ -1084,10 +1076,24 @@ unsafe fn paint_popup(hwnd: HWND) {
     let old_bmp = SelectObject(hdc, bmp);
 
     let p = palette();
-    let bg_br = CreateSolidBrush(rgb(p.bg));
-    FillRect(hdc, &rc, bg_br);
-    let _ = DeleteObject(bg_br);
-    draw_round(hdc, (0, 0, cw - 1, ch - 1), 10, p.bg, p.gold);
+    if crate::theme::is_exile_oracle_style() {
+        crate::vaal_ui::draw_vaal_stone_bg(hdc, cw, ch, 0);
+        let pen = CreatePen(PS_SOLID, 1, rgb(p.gold));
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(
+            hdc,
+            windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH),
+        );
+        let _ = RoundRect(hdc, 0, 0, cw - 1, ch - 1, 4, 4);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        let _ = DeleteObject(pen);
+    } else {
+        let bg_br = CreateSolidBrush(rgb(p.bg));
+        FillRect(hdc, &rc, bg_br);
+        let _ = DeleteObject(bg_br);
+        draw_round(hdc, (0, 0, cw - 1, ch - 1), 10, p.bg, p.gold);
+    }
 
     SetBkMode(hdc, TRANSPARENT);
     let f_title = mk_font(-15, FW_BOLD.0 as i32);
@@ -1828,8 +1834,8 @@ unsafe fn paint_popup(hwnd: HWND) {
                 draw_text(
                     hdc,
                     &main_p,
-                    (est_r.0 + 10, est_r.1 + 18, est_r.0 + 150, est_r.1 + 44 + f_delta),
-                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    (est_r.0 + 10, est_r.1 + 18, est_r.2 - 10, est_r.1 + 44 + f_delta),
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
                 );
                 let _ = DeleteObject(f_big);
 
@@ -2058,22 +2064,33 @@ unsafe fn paint_popup(hwnd: HWND) {
             let _ = DeleteObject(f_hero);
 
             let stack = state.item.as_ref().map(|i| i.stack_size.max(1)).unwrap_or(1);
-            let conv = if stack > 1 {
-                format!(
-                    "Unidad: {:.2} {u_div} · {:.1} {u_ex} · {:.1} {u_cha}   |   Stack ×{}: {:.2} {u_div} / {:.0} {u_ex}",
-                    lp.div, lp.ex, lp.cha, stack, lp.div * stack as f64, lp.ex * stack as f64
-                )
+            if stack > 1 {
+                SelectObject(hdc, f_small);
+                SetTextColor(hdc, rgb(p.text_soft));
+                draw_text(
+                    hdc,
+                    &format!("Unidad: {:.2} {u_div} · {:.1} {u_ex} · {:.1} {u_cha}", lp.div, lp.ex, lp.cha),
+                    (banner.0 + 12, banner.1 + 82, banner.2 - 12, banner.1 + 102),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+                SelectObject(hdc, f_sub);
+                SetTextColor(hdc, rgb(p.gold_bright));
+                draw_text(
+                    hdc,
+                    &format!("Stack ×{}: {:.2} {u_div} / {:.0} {u_ex}", stack, lp.div * stack as f64, lp.ex * stack as f64),
+                    (banner.0 + 12, banner.1 + 102, banner.2 - 12, banner.3 - 8),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
             } else {
-                format!("{:.2} {u_div}  ·  {:.1} {u_ex}  ·  {:.1} {u_cha}   (poe.ninja)", lp.div, lp.ex, lp.cha)
-            };
-            SelectObject(hdc, f_sub);
-            SetTextColor(hdc, rgb(p.text));
-            draw_text(
-                hdc,
-                &conv,
-                (banner.0 + 12, banner.1 + 86, banner.2 - 12, banner.3 - 12),
-                DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
-            );
+                SelectObject(hdc, f_sub);
+                SetTextColor(hdc, rgb(p.text));
+                draw_text(
+                    hdc,
+                    &format!("{:.2} {u_div}  ·  {:.1} {u_ex}  ·  {:.1} {u_cha}   (poe.ninja)", lp.div, lp.ex, lp.cha),
+                    (banner.0 + 12, banner.1 + 86, banner.2 - 12, banner.3 - 12),
+                    DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                );
+            }
         }
     }
 

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::thread;
 use std::time::Duration;
 
-const TRADE_USER_AGENT: &str = "RunePOE2/0.5.0 (contact: github.com/AlbertoBeCi/RunePOE2)";
+const TRADE_USER_AGENT: &str = "ExileOracle/1.4.4 (contact: github.com/AlbertoBeCi/ExileOracle)";
 const FETCH_CHUNK_SIZE: usize = 10;
 const MAX_FETCH_IDS_PER_SEARCH: usize = 50;
 

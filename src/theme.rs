@@ -4,24 +4,27 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeId {
-    Obsidian = 0,
-    Sakura = 1,
-    Ember = 2,
-    CyberNeon = 3,
+    ExileOracle = 0,
+    Obsidian = 1,
+    Sakura = 2,
+    Ember = 3,
+    CyberNeon = 4,
 }
 
 impl ThemeId {
     pub fn from_name(name: &str) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
+            "obsidian" | "obsidiana" | "clasico" | "classic" => Self::Obsidian,
             "sakura" | "sakura_kawaii" | "kawaii" => Self::Sakura,
             "ember" | "naranja" | "orange" => Self::Ember,
             "cyber" | "cyberneon" | "neon" => Self::CyberNeon,
-            _ => Self::Obsidian,
+            _ => Self::ExileOracle,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ExileOracle => "exileoracle",
             Self::Obsidian => "obsidian",
             Self::Sakura => "sakura",
             Self::Ember => "ember",
@@ -31,6 +34,7 @@ impl ThemeId {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::ExileOracle => "ExileOracle",
             Self::Obsidian => "Obsidiana",
             Self::Sakura => "Sakura Kawaii",
             Self::Ember => "Naranja Oscuro",
@@ -66,6 +70,34 @@ pub struct ThemePalette {
     pub red: (u8, u8, u8),
 }
 
+/// ExileOracle Vaal Relic: deep obsidian stone + antique gold + Vaal crimson ruby.
+pub const PALETTE_EXILE_ORACLE: ThemePalette = ThemePalette {
+    bg: (11, 10, 14),
+    sidebar: (16, 14, 19),
+    card: (21, 18, 24),
+    row_alt: (27, 22, 29),
+    row_hov: (38, 28, 35),
+    input: (14, 12, 17),
+    border: (122, 94, 52),
+    border_subtle: (64, 48, 36),
+    gold: (214, 170, 86),
+    gold_bright: (246, 220, 146),
+    gold_fill: (48, 36, 20),
+    cyan: (198, 52, 72),          // Vaal crimson ruby
+    cyan_bright: (242, 114, 128),  // Soft crimson highlight
+    cyan_fill: (58, 20, 28),
+    jade: (118, 198, 140),
+    jade_bright: (170, 232, 192),
+    jade_fill: (20, 44, 31),
+    text: (238, 231, 216),
+    text_soft: (196, 186, 168),
+    text_muted: (148, 138, 124),
+    text_faint: (106, 98, 88),
+    green: (120, 210, 146),
+    red: (232, 92, 96),
+};
+
+/// Classic Obsidian flat theme (original RunePOE2 look).
 pub const PALETTE_OBSIDIAN: ThemePalette = ThemePalette {
     bg: (13, 13, 12),
     sidebar: (19, 18, 16),
@@ -344,15 +376,21 @@ pub fn apply_font_weight(base_weight: i32) -> i32 {
 
 pub fn active_theme_id() -> ThemeId {
     match ACTIVE_THEME.load(Ordering::Relaxed) {
-        1 => ThemeId::Sakura,
-        2 => ThemeId::Ember,
-        3 => ThemeId::CyberNeon,
-        _ => ThemeId::Obsidian,
+        1 => ThemeId::Obsidian,
+        2 => ThemeId::Sakura,
+        3 => ThemeId::Ember,
+        4 => ThemeId::CyberNeon,
+        _ => ThemeId::ExileOracle,
     }
+}
+
+pub fn is_exile_oracle_style() -> bool {
+    active_theme_id() == ThemeId::ExileOracle
 }
 
 pub fn palette() -> ThemePalette {
     match active_theme_id() {
+        ThemeId::ExileOracle => PALETTE_EXILE_ORACLE,
         ThemeId::Obsidian => PALETTE_OBSIDIAN,
         ThemeId::Sakura => PALETTE_SAKURA,
         ThemeId::Ember => PALETTE_EMBER,
@@ -366,10 +404,12 @@ mod tests {
 
     #[test]
     fn test_theme_roundtrip_and_palettes() {
+        assert_eq!(ThemeId::from_name("exileoracle"), ThemeId::ExileOracle);
         assert_eq!(ThemeId::from_name("sakura"), ThemeId::Sakura);
         assert_eq!(ThemeId::from_name("SAKURA_KAWAII"), ThemeId::Sakura);
         assert_eq!(ThemeId::from_name("obsidian"), ThemeId::Obsidian);
-        assert_eq!(ThemeId::from_name("unknown"), ThemeId::Obsidian);
+        assert_eq!(ThemeId::from_name("unknown"), ThemeId::ExileOracle);
+        assert_eq!(ThemeId::ExileOracle.as_str(), "exileoracle");
         assert_eq!(ThemeId::Sakura.as_str(), "sakura");
         assert_eq!(ThemeId::Obsidian.as_str(), "obsidian");
         // Verify Sakura has pink/lilac accents and dark background

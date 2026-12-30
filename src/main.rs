@@ -21,6 +21,7 @@ mod temple_solver;
 mod temple_vision;
 mod theme;
 mod updater;
+mod vaal_ui;
 
 use crate::config::{cache_path, Config};
 use crate::gui::{set_status_and_log, GuiShared, GuiState, StatusKind};

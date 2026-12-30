@@ -560,13 +560,13 @@ unsafe fn paint_overlay(hwnd: HWND) {
     SetTextColor(hdc, rgb(212, 185, 130));
     let header_text = if state.pinned {
         format!(
-            "RunePolle v{} · {} | Clic/Esc",
+            "ExileOracle v{} · {} | Clic/Esc",
             crate::updater::CURRENT_VERSION,
             state.last_updated
         )
     } else {
         format!(
-            "RunePolle v{} · {} | {}",
+            "ExileOracle v{} · {} | {}",
             crate::updater::CURRENT_VERSION,
             state.last_updated,
             state.league
@@ -722,20 +722,20 @@ unsafe fn paint_temple_overlay(hdc: windows::Win32::Graphics::Gdi::HDC, client: 
         low.contains("royal access") || low.contains("access chamber")
     });
     let hdr_str = if plan.remaining_steps_to_atziri == 0 {
-        "RunePOE2 · ¡Ruta directa a Atziri conectada! | Esc cerrar".to_string()
+        "ExileOracle · ¡Ruta directa a Atziri conectada! | Esc cerrar".to_string()
     } else if has_royal {
         format!(
-            "RunePOE2 · ¡Royal Access! Colócala junto a Atziri ({} salas) | Esc cerrar",
+            "ExileOracle · ¡Royal Access! Colócala junto a Atziri ({} salas) | Esc cerrar",
             side_cnt
         )
     } else if plan.steps.is_empty() {
         format!(
-            "RunePOE2 · Sin cartas compatibles ({} pasos a Atziri) | Esc cerrar",
+            "ExileOracle · Sin cartas compatibles ({} pasos a Atziri) | Esc cerrar",
             plan.remaining_steps_to_atziri
         )
     } else {
         format!(
-            "RunePOE2 · {} Path (oro) · {} salas (cian) · {} pasos a Atziri | Esc cerrar",
+            "ExileOracle · {} Path (oro) · {} salas (cian) · {} pasos a Atziri | Esc cerrar",
             path_cnt, side_cnt, plan.remaining_steps_to_atziri
         )
     };
@@ -984,7 +984,7 @@ unsafe fn paint_stash_overlay(
     } else {
         format!("\"{}\"", val.tab_filter)
     };
-    let hdr_text = format!("RunePOE2 · Alijo {tab_label} | Clic/Esc");
+    let hdr_text = format!("ExileOracle · Alijo {tab_label} | Clic/Esc");
     SetTextColor(hdc, rgb(156, 232, 188));
     let mut hr = RECT { left: ox + 12, top: oy + 8, right: ox + w - 12, bottom: oy + 28 };
     let mut hw: Vec<u16> = hdr_text.encode_utf16().collect();
