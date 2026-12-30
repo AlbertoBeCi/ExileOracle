@@ -741,7 +741,7 @@ fn main() {
 
                 let scan_all_public = force_scan_all.swap(false, Ordering::Relaxed);
                 force_scan.store(false, Ordering::Relaxed);
-                let (mut scan_mode, account_name, excluded_tabs, league_now) = {
+                let (mut scan_mode, account_name, poesessid, excluded_tabs, league_now) = {
                     let c = cfg_ref.lock().unwrap();
                     let lg = db_ref
                         .read()
@@ -750,6 +750,7 @@ fn main() {
                     (
                         c.scan_mode.clone(),
                         c.account_name.clone(),
+                        c.poesessid.clone(),
                         c.excluded_stash_tabs.clone(),
                         lg,
                     )
@@ -878,6 +879,7 @@ fn main() {
                         let gui_prog = Arc::clone(&gui_ref);
                         stash_api::fetch_and_value_all_public_stashes(
                             &account_name,
+                            &poesessid,
                             &league_now,
                             &excluded_tabs,
                             &db_guard,

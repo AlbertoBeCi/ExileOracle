@@ -67,34 +67,55 @@ pub fn parse_rate_limit_state(header: &str) -> Vec<RateLimitState> {
 }
 
 /// Computes how many seconds to wait before the next request to avoid a `429` lockout.
+/// Checks both IP-level and Account-level rate-limit headers returned by GGG Trade 2.
 pub fn recommended_wait_secs(headers: &HeaderMap) -> u64 {
-    let rules = headers
-        .get("x-rate-limit-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(parse_rate_limit_header)
-        .unwrap_or_default();
-    let states = headers
-        .get("x-rate-limit-ip-state")
-        .and_then(|v| v.to_str().ok())
-        .map(parse_rate_limit_state)
-        .unwrap_or_default();
-
     let mut wait = 0u64;
-    for rule in &rules {
-        let Some(state) = states.iter().find(|s| s.window_secs == rule.window_secs) else {
-            continue;
-        };
-        if state.active_timeout_secs > 0 {
-            wait = wait.max(state.active_timeout_secs);
-        } else if rule.limit > 0 {
-            let safe_cap = rule.limit.saturating_sub(1).max(1);
-            if state.count >= safe_cap {
-                // Stay 1 request below the burst cap to avoid hitting 429
-                wait = wait.max(rule.window_secs.min(12));
+    for (rule_hdr, state_hdr) in [
+        ("x-rate-limit-ip", "x-rate-limit-ip-state"),
+        ("x-rate-limit-account", "x-rate-limit-account-state"),
+    ] {
+        let rules = headers
+            .get(rule_hdr)
+            .and_then(|v| v.to_str().ok())
+            .map(parse_rate_limit_header)
+            .unwrap_or_default();
+        let states = headers
+            .get(state_hdr)
+            .and_then(|v| v.to_str().ok())
+            .map(parse_rate_limit_state)
+            .unwrap_or_default();
+
+        for rule in &rules {
+            let Some(state) = states.iter().find(|s| s.window_secs == rule.window_secs) else {
+                continue;
+            };
+            if state.active_timeout_secs > 0 {
+                wait = wait.max(state.active_timeout_secs);
+            } else if rule.limit > 0 {
+                let safe_cap = rule.limit.saturating_sub(1).max(1);
+                if state.count >= safe_cap {
+                    // Stay 1 request below the burst cap to avoid hitting 429
+                    wait = wait.max(rule.window_secs.min(30));
+                }
             }
         }
     }
     wait
+}
+
+fn pace_or_bail<F: FnMut(String)>(wait: u64, default_ms: u64, prog: &mut F) -> Result<(), String> {
+    if wait > 90 {
+        return Err(format!(
+            "Rate limit de Trade 2 activo ({wait}s). Espera antes de volver a intentarlo."
+        ));
+    }
+    if wait > 0 {
+        prog(format!("Esperando {wait}s (límite Trade 2)…"));
+        thread::sleep(Duration::from_secs(wait));
+    } else {
+        thread::sleep(Duration::from_millis(default_ms));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -508,10 +529,24 @@ pub fn value_entries_with_exclusions(
     }
 }
 
+#[allow(dead_code)]
 fn build_client() -> Result<Client, String> {
-    Client::builder()
+    build_client_with_session("")
+}
+
+fn build_client_with_session(poesessid: &str) -> Result<Client, String> {
+    let mut builder = Client::builder()
         .user_agent(TRADE_USER_AGENT)
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(15));
+    let sid = poesessid.trim();
+    if !sid.is_empty() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("POESESSID={sid}")) {
+            headers.insert(reqwest::header::COOKIE, val);
+            builder = builder.default_headers(headers);
+        }
+    }
+    builder
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))
 }
@@ -582,10 +617,29 @@ fn post_search_filtered(
         ));
     }
     if status.as_u16() == 400 {
+        let body = resp.text().unwrap_or_default();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(msg) = v.pointer("/error/message").and_then(|m| m.as_str()) {
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("logging in") || lower.contains("too complex") {
+                    return Err(
+                        "Trade 2 exige sesión (POESESSID) para buscar por cuenta. Pégalo en Ajustes -> POESESSID."
+                            .to_string(),
+                    );
+                }
+                return Err(format!("Trade 2 rechazó la consulta (HTTP 400): {msg}"));
+            }
+        }
         return Err(
-            "Trade 2 rechazó la consulta (HTTP 400). Revisa el formato Nombre#1234 y la liga."
+            "Trade 2 rechazó la consulta (HTTP 400). Revisa Nombre#1234, la liga y tu POESESSID."
                 .to_string(),
         );
+    }
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(format!(
+            "Sesión POESESSID inválida o caducada (HTTP {}). Renuévalo en Ajustes.",
+            status.as_u16()
+        ));
     }
     if !status.is_success() {
         return Err(format!("Trade 2 devolvió HTTP {status}"));
@@ -765,6 +819,7 @@ pub fn fetch_and_value_stash(
 /// Automatically segments by item category if total > 100 items, respecting GGG rate limits.
 pub fn fetch_and_value_all_public_stashes<F>(
     account_name: &str,
+    poesessid: &str,
     league: &str,
     excluded_tabs_csv: &str,
     db: &PriceDb,
@@ -782,7 +837,7 @@ where
             "La cuenta \"{acct}\" no incluye #número. Usa el formato Nombre#1234."
         ));
     }
-    let client = build_client()?;
+    let client = build_client_with_session(poesessid)?;
     on_progress("Consultando pestañas públicas (sin Ange)…".to_string());
 
     // Query "online" + sale_type "any" first:
@@ -860,13 +915,7 @@ where
                 }
             };
             acc.extend(batch);
-            if wait > 0 {
-                let pause = wait.min(12);
-                prog(format!("Esperando {pause}s (límite Trade 2)…"));
-                thread::sleep(Duration::from_secs(pause));
-            } else {
-                thread::sleep(Duration::from_millis(600));
-            }
+            pace_or_bail(wait, 600, &mut *prog)?;
         }
         Ok(())
     };
@@ -885,11 +934,7 @@ where
             &mut on_progress,
         )?;
         if total_all > seen_ids.len() {
-            if first_wait > 0 {
-                thread::sleep(Duration::from_secs(first_wait.min(10)));
-            } else {
-                thread::sleep(Duration::from_millis(900));
-            }
+            pace_or_bail(first_wait, 900, &mut on_progress)?;
             let (oldest, _) = post_search_filtered(
                 &client,
                 league,
@@ -910,11 +955,7 @@ where
             truncated = total_all > seen_ids.len();
         }
     } else {
-        if first_wait > 0 {
-            thread::sleep(Duration::from_secs(first_wait.min(10)));
-        } else {
-            thread::sleep(Duration::from_millis(900));
-        }
+        pace_or_bail(first_wait, 900, &mut on_progress)?;
         // Segment by Trade 2 category so we safely cover hundreds of public items.
         // For Gems we query ONLY `gem.supportgem` (Support Gems / Lineage) so regular
         // Skill Gems, Meta/Spirit Gems, and Uncut Gems never saturate the Trade 2 API.
@@ -981,8 +1022,7 @@ where
                     &mut on_progress,
                 )?;
                 if cat_total > 50 {
-                    let pause = if wait_d > 0 { wait_d.min(12) } else { 2 };
-                    thread::sleep(Duration::from_secs(pause));
+                    pace_or_bail(wait_d.max(2), 2000, &mut on_progress)?;
                     if let Ok((resp_asc, _)) = post_search_filtered(
                         &client,
                         league,
@@ -1003,11 +1043,7 @@ where
                     }
                 }
             }
-            if wait_d > 0 {
-                thread::sleep(Duration::from_secs(wait_d.min(12)));
-            } else {
-                thread::sleep(Duration::from_millis(1600));
-            }
+            pace_or_bail(wait_d, 1600, &mut on_progress)?;
         }
         truncated = total_all > seen_ids.len();
     }
@@ -1180,6 +1216,12 @@ mod tests {
         hdrs2.insert("x-rate-limit-ip", "5:10:60".parse().unwrap());
         hdrs2.insert("x-rate-limit-ip-state", "5:10:42".parse().unwrap());
         assert_eq!(recommended_wait_secs(&hdrs2), 42);
+
+        // Account-level headers (used when POESESSID is set) are also respected
+        let mut hdrs3 = HeaderMap::new();
+        hdrs3.insert("x-rate-limit-account", "10:60:300".parse().unwrap());
+        hdrs3.insert("x-rate-limit-account-state", "10:60:3600".parse().unwrap());
+        assert_eq!(recommended_wait_secs(&hdrs3), 3600);
     }
 
     #[test]

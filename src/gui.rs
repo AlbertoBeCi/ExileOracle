@@ -139,8 +139,9 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
 
 // Top-right primary action button (Precios/Act. moved to Ajustes -> Actualizar)
 const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (804, 16, 1008, 50); // ID 0
-const BTN_REFRESH: (i32, i32, i32, i32) = (736, 330, 988, 360); // ID 1 (in Ajustes)
-const BTN_UPDATE: (i32, i32, i32, i32) = (736, 372, 988, 402); // ID 2 (in Ajustes)
+const BTN_REFRESH: (i32, i32, i32, i32) = (736, 302, 988, 330); // ID 1 (in Ajustes)
+const BTN_UPDATE: (i32, i32, i32, i32) = (736, 338, 988, 366); // ID 2 (in Ajustes)
+const BTN_OPEN_TRADE: (i32, i32, i32, i32) = (736, 374, 988, 402); // ID 94 (in Ajustes)
 
 // Stash view interactive rects
 const BTN_RESET_DAY: (i32, i32, i32, i32) = (758, 294, 828, 326); // ID 31
@@ -152,14 +153,15 @@ const SORT_VAL_RECT: (i32, i32, i32, i32) = (734, 368, 992, 392); // ID 52
 
 // Settings view interactive rects
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
-    (612, 120, 804, 150),
-    (612, 158, 804, 188),
-    (612, 196, 804, 226),
-    (612, 234, 804, 264),
+    (612, 112, 804, 140),
+    (612, 148, 804, 176),
+    (612, 184, 804, 212),
+    (612, 220, 804, 248),
 ]; // IDs 10..=13
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 234, 968, 264); // ID 20
-const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 330, 720, 360); // ID 40
-const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 372, 720, 402); // ID 41
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 220, 968, 248); // ID 20
+const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 302, 720, 330); // ID 40
+const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 338, 720, 366); // ID 41
+const FIELD_POESESSID_RECT: (i32, i32, i32, i32) = (388, 374, 720, 402); // ID 43
 const BTN_THEME_ORACLE: (i32, i32, i32, i32) = (236, 478, 338, 524); // ID 92
 const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (344, 478, 446, 524); // ID 80
 const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (452, 478, 554, 524); // ID 81
@@ -469,6 +471,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             if in_rect(x, y, BTN_UPDATE) {
                 return Some(2);
             }
+            if in_rect(x, y, BTN_OPEN_TRADE) {
+                return Some(94);
+            }
             for (idx, &r) in HOTKEY_CHANGE_RECTS.iter().enumerate() {
                 if in_rect(x, y, r) {
                     return Some(10 + idx);
@@ -482,6 +487,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, FIELD_TAB_RECT) {
                 return Some(41);
+            }
+            if in_rect(x, y, FIELD_POESESSID_RECT) {
+                return Some(43);
             }
             if in_rect(x, y, BTN_THEME_ORACLE) {
                 return Some(92);
@@ -560,10 +568,10 @@ fn mutate_active_field<F: FnOnce(&mut String)>(f: F) {
     if let Ok(guard) = GUI_SHARED.lock() {
         if let Some(shared) = guard.as_ref() {
             let mut cfg = shared.config.lock().unwrap();
-            let target = if field == 0 {
-                &mut cfg.account_name
-            } else {
-                &mut cfg.excluded_stash_tabs
+            let target = match field {
+                0 => &mut cfg.account_name,
+                3 => &mut cfg.poesessid,
+                _ => &mut cfg.excluded_stash_tabs,
             };
             f(target);
             let _ = cfg.save();
@@ -860,11 +868,17 @@ unsafe extern "system" fn gui_wnd_proc(
                                 }
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
-                            40..=42 => {
+                            40..=43 => {
                                 cancel_capture_if_active();
                                 *EDITING_FIELD.lock().unwrap() = Some(id - 40);
                                 crate::overlay::notify_suspend_hotkeys();
                                 let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            94 => {
+                                cancel_capture_if_active();
+                                let _ = std::process::Command::new("cmd")
+                                    .args(["/C", "start", "", "https://www.pathofexile.com/trade2"])
+                                    .spawn();
                             }
                             80 | 81 | 89 | 90 | 92 => {
                                 cancel_capture_if_active();
@@ -2139,20 +2153,20 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_scrollbar(hdc, 990, 138, ch - 46, total, GUIDE_VISIBLE, scroll, C_GOLD);
             }
             ActiveView::Settings => {
-                let (account_val, tab_val) = GUI_SHARED
+                let (account_val, tab_val, poesessid_val) = GUI_SHARED
                     .lock()
                     .ok()
-                    .and_then(|g| g.as_ref().and_then(|s| s.config.lock().ok().map(|c| (c.account_name.clone(), c.excluded_stash_tabs.clone()))))
+                    .and_then(|g| g.as_ref().and_then(|s| s.config.lock().ok().map(|c| (c.account_name.clone(), c.excluded_stash_tabs.clone(), c.poesessid.clone()))))
                     .unwrap_or_default();
                 let editing_field = *EDITING_FIELD.lock().unwrap();
                 let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
 
                 // Hotkeys card
-                draw_round_box(hdc, SIDEBAR_W + 24, 76, 1008, 280, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 72, 1008, 260, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)"), SIDEBAR_W + 44, 86, 980, 106);
-                draw_hline(hdc, SIDEBAR_W + 44, 988, 112, C_BORDER_SUBTLE, 1);
+                draw_text_line(hdc, crate::i18n::tr("Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)"), SIDEBAR_W + 44, 80, 980, 100);
+                draw_hline(hdc, SIDEBAR_W + 44, 988, 104, C_BORDER_SUBTLE, 1);
 
                 for (slot, (title, key_str)) in [
                     (crate::i18n::tr("Escanear / valorar (modo activo)"), &hk.scan),
@@ -2195,17 +2209,18 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if hover == Some(20) { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
                 draw_text_centered(hdc, crate::i18n::tr("Reset teclas"), rl + 4, rt, rr - 4, rb);
 
-                // Account & excluded tabs card
-                draw_round_box(hdc, SIDEBAR_W + 24, 290, 1008, 438, 9, C_CARD, C_BORDER_SUBTLE);
+                // Account, excluded tabs & POESESSID card
+                draw_round_box(hdc, SIDEBAR_W + 24, 268, 1008, 438, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Cuenta y pestañas excluidas (Trade 2)"), SIDEBAR_W + 44, 300, 720, 320);
+                draw_text_line(hdc, crate::i18n::tr("Cuenta y pestañas excluidas (Trade 2)"), SIDEBAR_W + 44, 276, 720, 296);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Actualizar"), 736, 300, 988, 320);
+                draw_text_line(hdc, crate::i18n::tr("Actualizar"), 736, 276, 988, 296);
 
                 for (id, rect, lbl) in [
                     (1usize, BTN_REFRESH, crate::i18n::format_update_prices(&hk.refresh)),
                     (2usize, BTN_UPDATE, crate::i18n::format_update_app(&hk.update)),
+                    (94usize, BTN_OPEN_TRADE, crate::i18n::tr("Abrir PoE Trade ↗").to_string()),
                 ] {
                     let is_hov = hover == Some(id);
                     draw_round_box(
@@ -2223,9 +2238,23 @@ unsafe fn paint_gui(hwnd: HWND) {
                     draw_text_centered(hdc, &lbl, rect.0 + 4, rect.1, rect.2 - 4, rect.3);
                 }
 
-                for (f_idx, label, rect, val, placeholder) in [
-                    (0usize, crate::i18n::tr("Cuenta PoE 2"), FIELD_ACCOUNT_RECT, &account_val, crate::i18n::tr("Ej: TuCuenta#1234")),
-                    (1usize, crate::i18n::tr("Excluir en Valorar todo"), FIELD_TAB_RECT, &tab_val, crate::i18n::tr("Ej: uniques, únicos, 4")),
+                let masked_sid = if poesessid_val.is_empty() {
+                    String::new()
+                } else {
+                    let tail: String = poesessid_val
+                        .chars()
+                        .rev()
+                        .take(4)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    format!("••••••••••••{tail}")
+                };
+                for (f_idx, label, rect, val, masked_val, placeholder) in [
+                    (0usize, crate::i18n::tr("Cuenta PoE 2"), FIELD_ACCOUNT_RECT, &account_val, None, crate::i18n::tr("Ej: TuCuenta#1234")),
+                    (1usize, crate::i18n::tr("Excluir en Valorar todo"), FIELD_TAB_RECT, &tab_val, None, crate::i18n::tr("Ej: uniques, únicos, 4")),
+                    (3usize, crate::i18n::tr("POESESSID (Trade 2)"), FIELD_POESESSID_RECT, &poesessid_val, Some(&masked_sid), crate::i18n::tr("Pega tu cookie POESESSID (Ctrl+V)")),
                 ] {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT));
@@ -2245,6 +2274,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                         placeholder.to_string()
                     } else if is_ed {
                         format!("{val}|")
+                    } else if let Some(m) = masked_val {
+                        m.clone()
                     } else {
                         val.clone()
                     };

@@ -21,6 +21,8 @@ pub struct Config {
     pub hotkey_price_check: String,
     pub scan_mode: String,
     pub account_name: String,
+    #[serde(default)]
+    pub poesessid: String,
     pub stash_tab_name: String,
     pub excluded_stash_tabs: String,
     pub theme: String,
@@ -55,6 +57,7 @@ impl Default for Config {
             hotkey_price_check: "Ctrl+D".to_string(),
             scan_mode: "expedition".to_string(),
             account_name: String::new(),
+            poesessid: String::new(),
             stash_tab_name: "runepoe".to_string(),
             excluded_stash_tabs: "uniques, únicos, unique".to_string(),
             theme: "exileoracle".to_string(),
