@@ -368,13 +368,17 @@ fn main() {
             };
             let title = item.display_title();
             let is_ange_ex = local_price.as_ref().map_or(false, |lp| lp.is_ange_exchange);
+            let is_tablet = item.item_class.to_ascii_lowercase().contains("tablet")
+                || item.base_type.to_ascii_lowercase().contains("tablet");
             let auto_search = !is_ange_ex
-                && (matches!(
-                    item.rarity,
-                    item_price_check::ItemRarity::Unique
-                        | item_price_check::ItemRarity::Rare
-                        | item_price_check::ItemRarity::Gem
-                ) || local_price.is_none());
+                && (is_tablet
+                    || matches!(
+                        item.rarity,
+                        item_price_check::ItemRarity::Unique
+                            | item_price_check::ItemRarity::Rare
+                            | item_price_check::ItemRarity::Gem
+                    )
+                    || local_price.is_none());
 
             price_check_ui::show_price_check_popup(
                 item,

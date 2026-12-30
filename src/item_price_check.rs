@@ -1443,28 +1443,37 @@ pub fn lookup_local_price(item: &ParsedItem, db: &PriceDb) -> Option<LocalPriceM
     if item.rarity == ItemRarity::Rare {
         return None;
     }
+    let is_tablet = item.item_class.to_ascii_lowercase().contains("tablet")
+        || item.base_type.to_ascii_lowercase().contains("tablet");
     let candidates = [item.name.as_str(), item.base_type.as_str()];
     for c in candidates {
         if c.trim().is_empty() {
             continue;
         }
         if let Some(p) = db.find_stash_item(c) {
+            let is_ange = !is_tablet
+                && !p.category.starts_with("Unique:")
+                && !p.category.starts_with("Tablet:")
+                && item.rarity != ItemRarity::Unique;
             return Some(LocalPriceMatch {
                 name: p.name.clone(),
                 div: p.divine_value,
                 ex: p.exalted_value,
                 cha: p.chaos_value,
-                is_ange_exchange: !p.category.starts_with("Unique:"),
+                is_ange_exchange: is_ange,
             });
         }
         if let Some(p) = db.find_item(c) {
+            let is_ange = !is_tablet
+                && !p.category.starts_with("Unique:")
+                && !p.category.starts_with("Tablet:")
+                && item.rarity != ItemRarity::Unique;
             return Some(LocalPriceMatch {
                 name: p.name.clone(),
                 div: p.divine_value,
                 ex: p.exalted_value,
                 cha: p.chaos_value,
-                is_ange_exchange: !p.category.starts_with("Unique:")
-                    && item.rarity != ItemRarity::Unique,
+                is_ange_exchange: is_ange,
             });
         }
     }
@@ -3441,6 +3450,41 @@ Unidentified";
         let s_id = serde_json::to_string(&build_item_search_payload(&item, SearchOptions::default())).unwrap();
         assert!(s_id.contains(r#""name":"Prism of Belief""#));
         assert!(s_id.contains(r#""identified":{"option":"true"}"#));
+    }
+
+    #[test]
+    fn test_unidentified_tablet_is_never_marked_as_ange_exchange() {
+        let clip = "\
+Item Class: Tablet
+Rarity: Normal
+Breach Precursor Tablet
+--------
+Item Level: 80
+--------
+Unidentified";
+        let item = parse_poe2_clipboard(clip).expect("parsed unid tablet");
+        let db = crate::prices::PriceDb::from_cache(crate::prices::PriceCache {
+            league: "Standard".into(),
+            updated_at_unix: 0,
+            updated_at_iso: String::new(),
+            rates: crate::prices::CurrencyRates {
+                exalted_per_divine: 150.0,
+                chaos_per_divine: 25.0,
+            },
+            items: vec![],
+            unique_bases: Default::default(),
+            stash_items: vec![crate::prices::PriceItem {
+                id: "breach-tablet".into(),
+                name: "Breach Precursor Tablet".into(),
+                category: "Tablet:Precursor".into(),
+                divine_value: 0.1,
+                chaos_value: 2.5,
+                exalted_value: 15.0,
+                volume_primary_value: 100.0,
+            }],
+        });
+        let lp = lookup_local_price(&item, &db).expect("local price");
+        assert!(!lp.is_ange_exchange, "tablets are traded on Trade 2, never Ange");
     }
 
     #[test]
