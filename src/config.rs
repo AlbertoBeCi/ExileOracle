@@ -28,6 +28,12 @@ pub struct Config {
     pub font_bold: bool,
     pub font_size_delta: i32,
     pub currency_format: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    "es".to_string()
 }
 
 impl Default for Config {
@@ -56,6 +62,7 @@ impl Default for Config {
             font_bold: false,
             font_size_delta: 0,
             currency_format: "short".to_string(),
+            language: "es".to_string(),
         }
     }
 }

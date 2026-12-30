@@ -1196,7 +1196,7 @@ unsafe fn paint_popup(hwnd: HWND) {
     SetTextColor(hdc, rgb(p.text_muted));
     let mut sub = format!("{} · {}", item.rarity.label(), state.league);
     if item.unidentified {
-        sub.push_str(" · Sin identificar");
+        sub.push_str(&format!(" · {}", crate::i18n::tr("Sin identificar")));
     }
     if let Some(rl) = item.req_level {
         sub.push_str(&format!(" · Req Lv {rl}"));
@@ -1227,7 +1227,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         SetTextColor(hdc, rgb(p.gold_bright));
         draw_text(
             hdc,
-            &format!("¿Qué {} sin identificar es?", item.base_type),
+            &crate::i18n::format_which_unid(&item.base_type),
             (box_r.0 + 12, box_r.1 + 5, box_r.2 - 12, box_r.1 + 25),
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
         );
@@ -1235,7 +1235,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         SetTextColor(hdc, rgb(p.text_soft));
         draw_text(
             hdc,
-            "Elige el dibujo del objeto para tasarlo sin identificar",
+            crate::i18n::tr("Elige el dibujo del objeto para tasarlo sin identificar"),
             (box_r.0 + 12, box_r.1 + 25, box_r.2 - 12, box_r.3 - 4),
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
         );
@@ -1302,7 +1302,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         SetTextColor(hdc, rgb(if is_all_h { p.cyan_bright } else { p.text_soft }));
         draw_text(
             hdc,
-            &format!("Buscar todos los {} sin identificar", item.base_type),
+            &crate::i18n::format_search_all_unid(&item.base_type),
             all_r,
             DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
@@ -1379,7 +1379,7 @@ unsafe fn paint_popup(hwnd: HWND) {
     // Properties toggle pills (wrapping neatly across 1–2 rows)
     let mut prop_pills: Vec<(String, bool, HitAction)> = Vec::new();
     if item.rarity != ItemRarity::Unique && item.rarity != ItemRarity::Currency {
-        prop_pills.push(("Base exacta".into(), item.filter_base, HitAction::ToggleBase));
+        prop_pills.push((crate::i18n::tr("Base exacta").into(), item.filter_base, HitAction::ToggleBase));
     }
     if let Some(ilvl) = item.ilvl {
         prop_pills.push((format!("iLvL {ilvl}+"), item.filter_ilvl, HitAction::ToggleIlvl));
@@ -1415,13 +1415,13 @@ unsafe fn paint_popup(hwnd: HWND) {
         prop_pills.push((format!("DPS {:.0}+", dps), item.filter_dps, HitAction::ToggleDps));
     }
     prop_pills.push((
-        item.filter_corrupted.label().into(),
+        crate::i18n::tr(item.filter_corrupted.label()).into(),
         item.filter_corrupted != crate::item_price_check::CorruptedFilter::Any,
         HitAction::CycleCorrupted,
     ));
     if item.unidentified {
         prop_pills.push((
-            item.filter_identified.label().into(),
+            crate::i18n::tr(item.filter_identified.label()).into(),
             item.filter_identified != crate::item_price_check::IdentifiedFilter::Any,
             HitAction::CycleIdentified,
         ));
@@ -1539,7 +1539,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         SetTextColor(hdc, rgb(p.text_muted));
         draw_text(
             hdc,
-            "Sin afijos filtrables (búsqueda directa por nombre/tipo)",
+            crate::i18n::tr("Sin afijos filtrables (búsqueda directa por nombre/tipo)"),
             (mod_card.0 + 10, mod_card.1, mod_card.2 - 10, mod_card.3),
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
@@ -1678,9 +1678,9 @@ unsafe fn paint_popup(hwnd: HWND) {
 
     // 3 Quick Presets row: Precio rápido | Coincidencia exacta | Amplio (-10%)
     let preset_defs = [
-        (SearchPreset::QuickPrice, "◆ Precio rápido"),
-        (SearchPreset::ExactMatch, "◆ Coincidencia exacta"),
-        (SearchPreset::Broad10, "◆ Amplio (-10%)"),
+        (SearchPreset::QuickPrice, crate::i18n::tr("◆ Precio rápido")),
+        (SearchPreset::ExactMatch, crate::i18n::tr("◆ Coincidencia exacta")),
+        (SearchPreset::Broad10, crate::i18n::tr("◆ Amplio (-10%)")),
     ];
     SelectObject(hdc, f_small);
     let avail_pre_w = cw - 28 - 12;
@@ -1750,7 +1750,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.text_soft));
                 draw_text(
                     hdc,
-                    "PRECIO RECOMENDADO DE VENTA",
+                    crate::i18n::tr("PRECIO RECOMENDADO DE VENTA"),
                     (est_r.0 + 10, est_r.1 + 3, est_r.2 - 10, est_r.1 + 3 + top_h),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
@@ -1769,7 +1769,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.cyan_bright));
                 draw_text(
                     hdc,
-                    &format!("{} · Confianza {}", est.cluster_text, est.confidence),
+                    &format!("{} · {} {}", est.cluster_text, crate::i18n::tr("Confianza"), est.confidence),
                     (est_r.0 + 124, est_r.1 + 3 + top_h, est_r.2 - 8, est_r.3 - bot_h),
                     DT_RIGHT.0 | DT_WORDBREAK.0,
                 );
@@ -1786,7 +1786,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.text_muted));
                 draw_text(
                     hdc,
-                    "Sin suficientes anuncios para estimar",
+                    crate::i18n::tr("Sin suficientes anuncios para estimar"),
                     (est_r.0 + 10, est_r.1, est_r.2 - 10, est_r.3),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
@@ -1818,7 +1818,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.cyan_bright));
                 draw_text(
                     hdc,
-                    "VENTA DIRECTA ANGE · poe.ninja",
+                    crate::i18n::tr("VENTA DIRECTA ANGE · poe.ninja"),
                     (est_r.0 + 10, est_r.1 + 4, est_r.2 - 10, est_r.1 + 18),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
@@ -1852,7 +1852,7 @@ unsafe fn paint_popup(hwnd: HWND) {
                 SetTextColor(hdc, rgb(p.text_muted));
                 draw_text(
                     hdc,
-                    "Pulsa Buscar para calcular el precio recomendado",
+                    crate::i18n::tr("Pulsa Buscar para calcular el precio recomendado"),
                     (est_r.0 + 10, est_r.1, est_r.2 - 10, est_r.3),
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
@@ -1872,7 +1872,7 @@ unsafe fn paint_popup(hwnd: HWND) {
         draw_round(hdc, btn_search, 7, p.card, p.border_subtle);
         SelectObject(hdc, f_sub);
         SetTextColor(hdc, rgb(p.text_faint));
-        draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+        draw_text(hdc, crate::i18n::tr("Buscar"), btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
     } else {
         draw_round(
             hdc,
@@ -1886,7 +1886,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             hdc,
             rgb(if hover == Some(HitAction::RefreshSearch) { p.bg } else { p.gold_bright }),
         );
-        draw_text(hdc, "Buscar", btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+        draw_text(hdc, crate::i18n::tr("Buscar"), btn_search, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
         hits.push((btn_search, HitAction::RefreshSearch));
     }
 
@@ -1917,7 +1917,7 @@ unsafe fn paint_popup(hwnd: HWND) {
     );
     draw_text(
         hdc,
-        if state.copied_flash { "¡Copiado!" } else { "Copiar precio" },
+        if state.copied_flash { crate::i18n::tr("¡Copiado!") } else { crate::i18n::tr("Copiar precio") },
         btn_copy,
         DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
@@ -1968,11 +1968,11 @@ unsafe fn paint_popup(hwnd: HWND) {
     let hdr_y = res_r.1 + 4;
     SelectObject(hdc, f_small);
     SetTextColor(hdc, rgb(p.text_muted));
-    draw_text(hdc, "Precio", (res_r.0 + 36, hdr_y, res_r.0 + 124, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, crate::i18n::tr("Precio"), (res_r.0 + 36, hdr_y, res_r.0 + 124, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
     draw_text(hdc, "iLvL", (res_r.0 + 124, hdr_y, res_r.0 + 158, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
     draw_text(hdc, "Q%", (res_r.0 + 158, hdr_y, res_r.0 + 190, hdr_y + 18), DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Equiv.", (res_r.0 + 194, hdr_y, res_r.2 - 78, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
-    draw_text(hdc, "Listado", (res_r.2 - 76, hdr_y, res_r.2 - 10, hdr_y + 18), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, crate::i18n::tr("Equiv."), (res_r.0 + 194, hdr_y, res_r.2 - 78, hdr_y + 18), DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+    draw_text(hdc, crate::i18n::tr("Listado"), (res_r.2 - 76, hdr_y, res_r.2 - 10, hdr_y + 18), DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
     if let SearchStatus::Done(ref res) = state.search {
         if res.listings.is_empty() {
@@ -1980,7 +1980,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             SetTextColor(hdc, rgb(p.text_soft));
             draw_text(
                 hdc,
-                "Sin anuncios con estos filtros. Prueba Amplio (-10%) o desmarca un afijo.",
+                crate::i18n::tr("Sin anuncios con estos filtros. Prueba Amplio (-10%) o desmarca un afijo."),
                 (res_r.0 + 12, hdr_y + 28, res_r.2 - 12, hdr_y + 54),
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
@@ -2044,7 +2044,7 @@ unsafe fn paint_popup(hwnd: HWND) {
             draw_round(hdc, badge, 6, p.cyan_fill, p.cyan);
             SelectObject(hdc, f_small);
             SetTextColor(hdc, rgb(p.cyan_bright));
-            draw_text(hdc, "VENTA DIRECTA ANGE", badge, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
+            draw_text(hdc, crate::i18n::tr("VENTA DIRECTA ANGE"), badge, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
 
             let (u_div, u_ex, u_cha) = crate::theme::active_currency_format().labels();
             let main_p = if lp.div >= 1.0 {

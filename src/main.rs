@@ -6,6 +6,7 @@ mod config;
 mod currency_tab;
 mod essence_tab;
 mod gui;
+mod i18n;
 mod item_price_check;
 mod ocr;
 mod overlay;
@@ -235,6 +236,7 @@ fn main() {
 
     let shared_db = Arc::new(RwLock::new(db));
     theme::register_bundled_fonts();
+    i18n::set_language_by_code(&cfg.language);
     theme::set_active_theme_by_name(&cfg.theme);
     theme::set_font_settings(&cfg.font_family, cfg.font_bold, cfg.font_size_delta);
     theme::set_currency_format_by_name(&cfg.currency_format);
@@ -293,7 +295,7 @@ fn main() {
         stash_item_count: init_stash_count,
         rates_text: init_rates,
         last_updated: init_updated_full,
-        status_text: format!("Listo — pulsa {} para escanear", cfg.hotkey_scan),
+        status_text: i18n::format_ready_status(&cfg.hotkey_scan),
         status_kind: StatusKind::Ready,
         last_rows: Vec::new(),
         last_stash: None,

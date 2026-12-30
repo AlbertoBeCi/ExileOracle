@@ -165,7 +165,8 @@ const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (344, 478, 446, 524); // ID 80
 const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (452, 478, 554, 524); // ID 81
 const BTN_THEME_EMBER: (i32, i32, i32, i32) = (560, 478, 662, 524); // ID 89
 const BTN_THEME_CYBER: (i32, i32, i32, i32) = (668, 478, 774, 524); // ID 90
-const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (784, 478, 988, 524); // ID 88
+const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (782, 478, 888, 524); // ID 88
+const BTN_LANGUAGE: (i32, i32, i32, i32) = (894, 478, 992, 524); // ID 93
 const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 5] = [
     (236, 558, 308, 588),
     (312, 558, 392, 588),
@@ -499,6 +500,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, BTN_CURRENCY_FMT) {
                 return Some(88);
+            }
+            if in_rect(x, y, BTN_LANGUAGE) {
+                return Some(93);
             }
             for (fi, &fr) in FONT_FAMILY_RECTS.iter().enumerate() {
                 if in_rect(x, y, fr) {
@@ -851,8 +855,8 @@ unsafe extern "system" fn gui_wnd_proc(
                                     let _ = crate::stash_history::save_daily_balance(&gst.daily_balance);
                                     let _ = crate::stash_history::save_stash_cache(&gst.stash_cache);
                                     gst.status_kind = StatusKind::Ready;
-                                    gst.status_text = "Balance diario y caché reiniciados".to_string();
-                                    gst.push_log("Balance del día y caché reiniciados".to_string());
+                                    gst.status_text = crate::i18n::tr("Balance diario y caché reiniciados").to_string();
+                                    gst.push_log(crate::i18n::tr("Balance del día y caché reiniciados").to_string());
                                 }
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -881,8 +885,26 @@ unsafe extern "system" fn gui_wnd_proc(
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Ready,
-                                    format!("Tema aplicado: {}", chosen.display_name()),
-                                    Some(format!("Tema cambiado a {}", chosen.display_name())),
+                                    crate::i18n::format_theme_applied(chosen.display_name()),
+                                    Some(crate::i18n::format_theme_applied(chosen.display_name())),
+                                );
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            93 => {
+                                cancel_capture_if_active();
+                                let next_lang = crate::i18n::active_lang().next();
+                                crate::i18n::set_language(next_lang);
+                                {
+                                    let mut cfg = shared.config.lock().unwrap();
+                                    cfg.language = next_lang.code().to_string();
+                                    let _ = cfg.save();
+                                }
+                                crate::price_check_ui::notify_theme_changed();
+                                set_status_and_log(
+                                    &shared.state,
+                                    StatusKind::Ready,
+                                    crate::i18n::format_lang_applied(next_lang.display_name()),
+                                    None,
                                 );
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
@@ -1396,21 +1418,21 @@ unsafe fn paint_gui(hwnd: HWND) {
                 C_TEXT_SOFT
             }),
         );
-        draw_text_line(hdc, label, rect.0 + 40, rect.1, rect.2 - 10, rect.3);
+        draw_text_line(hdc, crate::i18n::tr(label), rect.0 + 40, rect.1, rect.2 - 10, rect.3);
     }
 
     // Subtle divider above bottom Settings link
     draw_hline(hdc, 18, SIDEBAR_W - 18, 572, C_BORDER_SUBTLE, 1);
 
     // Top bar (right of sidebar)
-    let page_title = match active_view {
+    let page_title = crate::i18n::tr(match active_view {
         ActiveView::Home => "Resumen general",
         ActiveView::Stash => "Rastreador del alijo",
         ActiveView::Runes => "Expedition · Runeshape",
         ActiveView::Temple => "Templo Vaal · Atziri",
         ActiveView::Rumours => "Rumores Expedition 1.0",
         ActiveView::Settings => "Ajustes y atajos",
-    };
+    });
     let page_accent = match active_view {
         ActiveView::Temple | ActiveView::Runes => C_CYAN,
         ActiveView::Stash if !crate::theme::is_exile_oracle_style() => C_JADE,
@@ -1440,9 +1462,9 @@ unsafe fn paint_gui(hwnd: HWND) {
 
     // Primary action button in top-right header (Precios/Act. moved to Ajustes -> Actualizar)
     let scan_lbl = match active_view {
-        ActiveView::Temple => format!("Escanear templo ({})", hk.scan),
-        ActiveView::Runes => format!("Escanear runas ({})", hk.scan),
-        _ => format!("Valorar alijo ({})", hk.scan),
+        ActiveView::Temple => crate::i18n::format_scan_btn(1, &hk.scan),
+        ActiveView::Runes => crate::i18n::format_scan_btn(2, &hk.scan),
+        _ => crate::i18n::format_scan_btn(0, &hk.scan),
     };
     SelectObject(hdc, font_bold);
     draw_round_box(
@@ -1470,7 +1492,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, lc.0, lc.1, lc.2, lc.3, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, "Balance total del día", lc.0 + 16, lc.1 + 10, lc.0 + 260, lc.1 + 32);
+                draw_text_line(hdc, crate::i18n::tr("Balance total del día"), lc.0 + 16, lc.1 + 10, lc.0 + 260, lc.1 + 32);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
                 let daily_summary = st.daily_balance.summary_line();
@@ -1626,10 +1648,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, rc.0, rc.1, rc.2, rc.3, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, "Desglose de valor", rc.0 + 16, rc.1 + 10, rc.2 - 16, lc.1 + 32);
+                draw_text_line(hdc, crate::i18n::tr("Desglose de valor"), rc.0 + 16, rc.1 + 10, rc.2 - 16, lc.1 + 32);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Por categoría en la última lectura", rc.0 + 16, rc.1 + 30, rc.2 - 16, lc.1 + 46);
+                draw_text_line(hdc, crate::i18n::tr("Por categoría en la última lectura"), rc.0 + 16, rc.1 + 30, rc.2 - 16, lc.1 + 46);
 
                 let d_size = 112i32;
                 let d_x = rc.0 + 16;
@@ -1657,7 +1679,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 if st.stash_breakdown.is_empty() {
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_FAINT));
-                    draw_text_line(hdc, "Sin datos aún", rc.0 + 144, rc.1 + 96, rc.2 - 14, rc.1 + 116);
+                    draw_text_line(hdc, crate::i18n::tr("Sin datos aún"), rc.0 + 144, rc.1 + 96, rc.2 - 14, rc.1 + 116);
                 }
 
                 // === BOTTOM TABLE CARD ===
@@ -1666,7 +1688,7 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, "Detalles de la instantánea", tc.0 + 16, tc.1 + 10, tc.0 + 260, tc.1 + 32);
+                draw_text_line(hdc, crate::i18n::tr("Detalles de la instantánea"), tc.0 + 16, tc.1 + 10, tc.0 + 260, tc.1 + 32);
 
                 if let Some(ref val) = st.last_stash {
                     SelectObject(hdc, font_small);
@@ -1714,7 +1736,7 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_body);
                 let s_disp = if q.is_empty() && !is_ed {
-                    "Buscar objetos…".to_string()
+                    crate::i18n::tr("Buscar objetos…").to_string()
                 } else if is_ed {
                     format!("{q}|")
                 } else {
@@ -1739,14 +1761,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if is_hov_rst { C_TEXT } else { C_TEXT_MUTED }));
                 draw_text_centered(
                     hdc,
-                    "Reset hoy",
+                    crate::i18n::tr("Reset hoy"),
                     BTN_RESET_DAY.0 + 2,
                     BTN_RESET_DAY.1,
                     BTN_RESET_DAY.2 - 2,
                     BTN_RESET_DAY.3,
                 );
 
-                // "Valorar todo (públicas)" action button inside snapshot card
+                // "Valorar Todo" action button inside snapshot card
                 let is_hov_all = hover == Some(30);
                 draw_round_box(
                     hdc,
@@ -1762,7 +1784,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
                 draw_text_centered(
                     hdc,
-                    "Valorar Todo",
+                    crate::i18n::tr("Valorar Todo"),
                     BTN_SCAN_ALL.0 + 4,
                     BTN_SCAN_ALL.1,
                     BTN_SCAN_ALL.2 - 4,
@@ -1847,19 +1869,9 @@ unsafe fn paint_gui(hwnd: HWND) {
                 // Capture timestamp + filtered count between search bar and "Valorar todo" button
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                let trunc_tag = if st.last_stash.as_ref().is_some_and(|v| v.truncated) {
-                    " · parcial"
-                } else {
-                    ""
-                };
-                let cap_meta = match st.stash_history.last() {
-                    Some(last) => format!(
-                        "{}  ·  {} filas{trunc_tag}",
-                        last.date_time_label(),
-                        rows.len()
-                    ),
-                    None => format!("{} filas{trunc_tag}", rows.len()),
-                };
+                let truncated = st.last_stash.as_ref().is_some_and(|v| v.truncated);
+                let dt_lbl = st.stash_history.last().map(|last| last.date_time_label());
+                let cap_meta = crate::i18n::format_rows_meta(dt_lbl.as_deref(), rows.len(), truncated);
                 draw_text_right(
                     hdc,
                     &cap_meta,
@@ -1872,13 +1884,13 @@ unsafe fn paint_gui(hwnd: HWND) {
                 // Column headers
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::NameAsc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_line(hdc, "Objeto", SORT_NAME_RECT.0 + 10, 368, 474, 392);
+                draw_text_line(hdc, crate::i18n::tr("Objeto"), SORT_NAME_RECT.0 + 10, 368, 474, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Origen", 480, 368, 572, 392);
+                draw_text_line(hdc, crate::i18n::tr("Origen"), 480, 368, 572, 392);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::QtyDesc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_right(hdc, "Cant.", SORT_QTY_RECT.0, 368, SORT_QTY_RECT.2, 392);
+                draw_text_right(hdc, crate::i18n::tr("Cant."), SORT_QTY_RECT.0, 368, SORT_QTY_RECT.2, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, "Unitario", 642, 368, 724, 392);
+                draw_text_right(hdc, crate::i18n::tr("Unitario"), 642, 368, 724, 392);
                 SetTextColor(
                     hdc,
                     rgb(if matches!(sort_col, SortCol::ValueDesc | SortCol::ValueAsc) {
@@ -1888,9 +1900,9 @@ unsafe fn paint_gui(hwnd: HWND) {
                     }),
                 );
                 let val_hdr = if sort_col == SortCol::ValueAsc {
-                    "Valor total ▲"
+                    crate::i18n::tr("Valor total ▲")
                 } else {
-                    "Valor total ▼"
+                    crate::i18n::tr("Valor total ▼")
                 };
                 draw_text_right(hdc, val_hdr, SORT_VAL_RECT.0, 368, tc.2 - 26, 392);
                 draw_hline(hdc, tc.0 + 12, tc.2 - 14, 394, C_BORDER_SUBTLE, 1);
@@ -1956,9 +1968,9 @@ unsafe fn paint_gui(hwnd: HWND) {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
                     let msg = if st.last_stash.is_none() {
-                        "Pulsa Valorar alijo (F7) para tu pestaña actual o Valorar todo (públicas) para un balance global."
+                        crate::i18n::tr("Pulsa Valorar alijo (F7) para tu pestaña actual o Valorar todo (públicas) para un balance global.")
                     } else {
-                        "Ningún objeto coincide con el filtro actual."
+                        crate::i18n::tr("Ningún objeto coincide con el filtro actual.")
                     };
                     draw_text_centered(hdc, msg, tc.0 + 20, 420, tc.2 - 20, 500);
                 }
@@ -1977,9 +1989,9 @@ unsafe fn paint_gui(hwnd: HWND) {
                         .unwrap_or_else(|| "—".into())
                 };
                 let kpis = [
-                    ("Balance del día", kpi_val, C_JADE_BRIGHT),
-                    ("Catálogo poe.ninja", format!("{} ítems", st.stash_item_count), C_GOLD_BRIGHT),
-                    ("Runeshape OCR", format!("{} ítems", st.item_count), C_CYAN_BRIGHT),
+                    (crate::i18n::tr("Balance del día"), kpi_val, C_JADE_BRIGHT),
+                    (crate::i18n::tr("Catálogo poe.ninja"), crate::i18n::format_items_count(st.stash_item_count), C_GOLD_BRIGHT),
+                    (crate::i18n::tr("Runeshape OCR"), crate::i18n::format_items_count(st.item_count), C_CYAN_BRIGHT),
                 ];
                 let kw = 252;
                 for (i, (label, val, col)) in kpis.iter().enumerate() {
@@ -1998,19 +2010,19 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, SIDEBAR_W + 24, 190, 1008, 250, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_line(hdc, &format!("Liga activa: {}", st.league), SIDEBAR_W + 42, 202, 700, 224);
+                draw_text_line(hdc, &crate::i18n::format_active_league(&st.league), SIDEBAR_W + 42, 202, 700, 224);
                 SelectObject(hdc, font_body);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
                 draw_text_right(hdc, &st.rates_text, 700, 202, 990, 224);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, &format!("Última actualización de precios: {} (automática cada 1 h)", st.last_updated), SIDEBAR_W + 42, 224, 990, 242);
+                draw_text_line(hdc, &crate::i18n::format_last_updated(&st.last_updated), SIDEBAR_W + 42, 224, 990, 242);
 
                 // Activity log
                 draw_round_box(hdc, SIDEBAR_W + 24, 266, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Actividad reciente", SIDEBAR_W + 40, 280, 990, 304);
+                draw_text_line(hdc, crate::i18n::tr("Actividad reciente"), SIDEBAR_W + 40, 280, 990, 304);
                 draw_hline(hdc, SIDEBAR_W + 40, 992, 308, C_BORDER_SUBTLE, 1);
                 SelectObject(hdc, font_body);
                 let mut ly = 320;
@@ -2027,13 +2039,13 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, "Último escaneo · Runeshape Combinations", SIDEBAR_W + 42, 96, 990, 120);
+                draw_text_line(hdc, crate::i18n::tr("Último escaneo · Runeshape Combinations"), SIDEBAR_W + 42, 96, 990, 120);
                 draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
                 let mut y = 138;
                 if st.last_rows.is_empty() {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, "Abre Runeshape Combinations en PoE 2 y pulsa F7.", SIDEBAR_W + 42, y, 990, y + 24);
+                    draw_text_line(hdc, crate::i18n::tr("Abre Runeshape Combinations en PoE 2 y pulsa F7."), SIDEBAR_W + 42, y, 990, y + 24);
                 } else {
                     for line in st.last_rows.iter().take(16) {
                         let is_best = line.contains("[BEST]");
@@ -2062,10 +2074,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let end = (scroll + GUIDE_VISIBLE).min(total);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, "Guía del Templo Vaal (Alva / Atziri / Sinergias)", SIDEBAR_W + 42, 96, 760, 120);
+                draw_text_line(hdc, crate::i18n::tr("Guía del Templo Vaal (Alva / Atziri / Sinergias)"), SIDEBAR_W + 42, 96, 760, 120);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, &format!("{}–{} de {} (rueda scroll)", scroll + 1, end, total), 760, 96, 982, 120);
+                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), 760, 96, 982, 120);
                 draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
 
                 let mut y = 138;
@@ -2098,10 +2110,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let end = (scroll + GUIDE_VISIBLE).min(total);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Rumores Expedition 1.0 (mejor a peor)", SIDEBAR_W + 42, 96, 760, 120);
+                draw_text_line(hdc, crate::i18n::tr("Rumores Expedition 1.0 (mejor a peor)"), SIDEBAR_W + 42, 96, 760, 120);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, &format!("{}–{} de {} (rueda scroll)", scroll + 1, end, total), 760, 96, 982, 120);
+                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), 760, 96, 982, 120);
                 draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
 
                 let mut y = 138;
@@ -2139,14 +2151,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_round_box(hdc, SIDEBAR_W + 24, 76, 1008, 280, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)", SIDEBAR_W + 44, 86, 980, 106);
+                draw_text_line(hdc, crate::i18n::tr("Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)"), SIDEBAR_W + 44, 86, 980, 106);
                 draw_hline(hdc, SIDEBAR_W + 44, 988, 112, C_BORDER_SUBTLE, 1);
 
                 for (slot, (title, key_str)) in [
-                    ("Escanear / valorar (modo activo)", &hk.scan),
-                    ("Actualizar precios (poe.ninja)", &hk.refresh),
-                    ("Buscar actualización (GitHub)", &hk.update),
-                    ("Price Check de objeto (global)", &hk.price_check),
+                    (crate::i18n::tr("Escanear / valorar (modo activo)"), &hk.scan),
+                    (crate::i18n::tr("Actualizar precios (poe.ninja)"), &hk.refresh),
+                    (crate::i18n::tr("Buscar actualización (GitHub)"), &hk.update),
+                    (crate::i18n::tr("Price Check de objeto (global)"), &hk.price_check),
                 ]
                 .iter()
                 .enumerate()
@@ -2174,26 +2186,26 @@ unsafe fn paint_gui(hwnd: HWND) {
                         if is_cap || is_hov { C_GOLD } else { C_BORDER },
                     );
                     SetTextColor(hdc, rgb(if is_cap { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-                    draw_text_centered(hdc, if is_cap { "Pulsa tecla… (Esc)" } else { "Cambiar tecla" }, bl + 4, bt, br - 4, bb);
+                    draw_text_centered(hdc, if is_cap { crate::i18n::tr("Pulsa tecla… (Esc)") } else { crate::i18n::tr("Cambiar tecla") }, bl + 4, bt, br - 4, bb);
                 }
 
                 let (rl, rt, rr, rb) = HOTKEY_RESET_RECT;
                 draw_round_box(hdc, rl, rt, rr, rb, 7, if hover == Some(20) { C_GOLD_FILL } else { C_INPUT }, if hover == Some(20) { C_GOLD } else { C_BORDER });
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(if hover == Some(20) { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
-                draw_text_centered(hdc, "Reset teclas", rl + 4, rt, rr - 4, rb);
+                draw_text_centered(hdc, crate::i18n::tr("Reset teclas"), rl + 4, rt, rr - 4, rb);
 
                 // Account & excluded tabs card
                 draw_round_box(hdc, SIDEBAR_W + 24, 290, 1008, 438, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
-                draw_text_line(hdc, "Cuenta y pestañas excluidas (Trade 2)", SIDEBAR_W + 44, 300, 720, 320);
+                draw_text_line(hdc, crate::i18n::tr("Cuenta y pestañas excluidas (Trade 2)"), SIDEBAR_W + 44, 300, 720, 320);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, "Actualizar", 736, 300, 988, 320);
+                draw_text_line(hdc, crate::i18n::tr("Actualizar"), 736, 300, 988, 320);
 
                 for (id, rect, lbl) in [
-                    (1usize, BTN_REFRESH, format!("Actualizar precios ({})", hk.refresh)),
-                    (2usize, BTN_UPDATE, format!("Actualizar ExileOracle ({})", hk.update)),
+                    (1usize, BTN_REFRESH, crate::i18n::format_update_prices(&hk.refresh)),
+                    (2usize, BTN_UPDATE, crate::i18n::format_update_app(&hk.update)),
                 ] {
                     let is_hov = hover == Some(id);
                     draw_round_box(
@@ -2212,8 +2224,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                 }
 
                 for (f_idx, label, rect, val, placeholder) in [
-                    (0usize, "Cuenta PoE 2", FIELD_ACCOUNT_RECT, &account_val, "Ej: TuCuenta#1234"),
-                    (1usize, "Excluir en Valorar todo", FIELD_TAB_RECT, &tab_val, "Ej: uniques, únicos, 4"),
+                    (0usize, crate::i18n::tr("Cuenta PoE 2"), FIELD_ACCOUNT_RECT, &account_val, crate::i18n::tr("Ej: TuCuenta#1234")),
+                    (1usize, crate::i18n::tr("Excluir en Valorar todo"), FIELD_TAB_RECT, &tab_val, crate::i18n::tr("Ej: uniques, únicos, 4")),
                 ] {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT));
@@ -2242,13 +2254,13 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json.", SIDEBAR_W + 44, 410, 980, 430);
+                draw_text_line(hdc, crate::i18n::tr("Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json."), SIDEBAR_W + 44, 410, 980, 430);
 
                 // Theme & Typography card
                 draw_round_box(hdc, SIDEBAR_W + 24, 446, 1008, 608, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, "Tema visual, divisas y tipografía", SIDEBAR_W + 44, 454, 980, 474);
+                draw_text_line(hdc, crate::i18n::tr("Tema visual, divisas y tipografía"), SIDEBAR_W + 44, 454, 980, 474);
 
                 let active_theme = crate::theme::active_theme_id();
                 for (btn_id, tid, rect, title, subtitle, sw1, sw2, sw3) in [
@@ -2341,10 +2353,30 @@ unsafe fn paint_gui(hwnd: HWND) {
                 );
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Divisas ▾", BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 3, BTN_CURRENCY_FMT.2 - 10, BTN_CURRENCY_FMT.1 + 20);
+                draw_text_line(hdc, crate::i18n::tr("Divisas ▾"), BTN_CURRENCY_FMT.0 + 8, BTN_CURRENCY_FMT.1 + 3, BTN_CURRENCY_FMT.2 - 6, BTN_CURRENCY_FMT.1 + 20);
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, cur_fmt.ui_label(), BTN_CURRENCY_FMT.0 + 10, BTN_CURRENCY_FMT.1 + 21, BTN_CURRENCY_FMT.2 - 8, BTN_CURRENCY_FMT.3 - 3);
+                draw_text_line(hdc, cur_fmt.ui_label(), BTN_CURRENCY_FMT.0 + 8, BTN_CURRENCY_FMT.1 + 21, BTN_CURRENCY_FMT.2 - 6, BTN_CURRENCY_FMT.3 - 3);
+
+                // Language selector pill
+                let cur_lang = crate::i18n::active_lang();
+                let is_hov_lg = hover == Some(93);
+                draw_round_box(
+                    hdc,
+                    BTN_LANGUAGE.0,
+                    BTN_LANGUAGE.1,
+                    BTN_LANGUAGE.2,
+                    BTN_LANGUAGE.3,
+                    8,
+                    if is_hov_lg { C_ROW_HOV } else { C_INPUT },
+                    if is_hov_lg { C_GOLD } else { C_BORDER },
+                );
+                SelectObject(hdc, font_small);
+                SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                draw_text_line(hdc, crate::i18n::tr("Idioma ▾"), BTN_LANGUAGE.0 + 8, BTN_LANGUAGE.1 + 3, BTN_LANGUAGE.2 - 6, BTN_LANGUAGE.1 + 20);
+                SelectObject(hdc, font_bold);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, cur_lang.display_name(), BTN_LANGUAGE.0 + 8, BTN_LANGUAGE.1 + 21, BTN_LANGUAGE.2 - 6, BTN_LANGUAGE.3 - 3);
 
                 // Typography row labels
                 let cur_fam = crate::theme::active_font_family();
@@ -2352,10 +2384,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let cur_delta = crate::theme::active_font_delta();
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, "Fuente", 236, 534, 400, 554);
-                draw_text_line(hdc, "Estilo", 634, 534, 740, 554);
+                draw_text_line(hdc, crate::i18n::tr("Fuente"), 236, 534, 400, 554);
+                draw_text_line(hdc, crate::i18n::tr("Estilo"), 634, 534, 740, 554);
                 let pct = 100 + cur_delta * 7;
-                draw_text_line(hdc, &format!("Tamaño ({pct}%)"), 760, 534, 988, 554);
+                draw_text_line(hdc, &crate::i18n::format_size_pct(pct), 760, 534, 988, 554);
 
                 // Font family buttons
                 for (fi, &fam) in crate::theme::FONT_FAMILIES.iter().enumerate() {
@@ -2401,7 +2433,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if cur_bold { C_GOLD_BRIGHT } else { C_TEXT_SOFT }));
                 draw_text_centered(
                     hdc,
-                    if cur_bold { "Negrita: ON" } else { "Negrita: OFF" },
+                    crate::i18n::tr(if cur_bold { "Negrita: ON" } else { "Negrita: OFF" }),
                     BTN_FONT_BOLD.0 + 4,
                     BTN_FONT_BOLD.1,
                     BTN_FONT_BOLD.2 - 4,
@@ -2429,8 +2461,8 @@ unsafe fn paint_gui(hwnd: HWND) {
     draw_hline(hdc, SIDEBAR_W + 1, cw, ch - 28, C_BORDER_SUBTLE, 1);
     SelectObject(hdc, font_small);
     SetTextColor(hdc, rgb(C_TEXT_FAINT));
-    draw_text_line(hdc, "PoE 2 en Ventana sin bordes", SIDEBAR_W + 24, ch - 26, 520, ch - 2);
-    draw_text_right(hdc, "Ctrl+Shift+Q salir  |  ExileOracle", 520, ch - 26, cw - 20, ch - 2);
+    draw_text_line(hdc, crate::i18n::tr("PoE 2 en Ventana sin bordes"), SIDEBAR_W + 24, ch - 26, 520, ch - 2);
+    draw_text_right(hdc, crate::i18n::tr("Ctrl+Shift+Q salir  |  ExileOracle"), 520, ch - 26, cw - 20, ch - 2);
 
     SelectObject(hdc, old_font);
     let _ = DeleteObject(font_brand);
