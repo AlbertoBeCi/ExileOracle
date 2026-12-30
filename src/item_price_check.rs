@@ -1804,13 +1804,12 @@ pub fn build_item_search_payload(item: &ParsedItem, opts: SearchOptions) -> Valu
     query.insert("status".into(), json!({ "option": opts.mode.api_status() }));
 
     if item.unidentified {
-        // Unidentified items only have a base type — never send `name` while searching unidentified
-        // (Trade 2 returns HTTP 400). If user switched to Identified/Any after picking a unique candidate, send `name`.
-        if item.filter_identified != IdentifiedFilter::Unidentified {
-            if let Some(ref uname) = item.selected_unique_name {
-                if !uname.is_empty() && uname != &item.base_type {
-                    query.insert("name".into(), json!(uname));
-                }
+        // Unidentified items only have a base type in clipboard — never send `name == base_type`
+        // (Trade 2 returns HTTP 400). When the user selected a specific unique candidate (e.g.
+        // "Pale Sovereign's Demand"), Trade 2 DOES accept `name` + `type` + `identified: "false"`.
+        if let Some(ref uname) = item.selected_unique_name {
+            if !uname.is_empty() && uname != &item.base_type {
+                query.insert("name".into(), json!(uname));
             }
         }
         if !item.base_type.is_empty() {
@@ -2792,16 +2791,12 @@ pub fn query_trade2_for_item(
         url_encode(league),
         url_encode(&query_id)
     );
-    let filter_by_icon = item.unidentified
-        && item.filter_identified == IdentifiedFilter::Unidentified
-        && item.selected_unique_icon_key.is_some();
-    let max_fetch_ids = if filter_by_icon { 50 } else { 20 };
     let ids: Vec<String> = body
         .get("result")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .take(max_fetch_ids)
+                .take(20)
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
@@ -2881,19 +2876,6 @@ pub fn query_trade2_for_item(
                     .unwrap_or("")
                     .to_string();
                 let item_json = entry.get("item");
-                if filter_by_icon {
-                    if let Some(ref wanted_key) = item.selected_unique_icon_key {
-                        let entry_icon = item_json
-                            .and_then(|i| i.get("icon"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let entry_key = crate::prices::extract_icon_key(entry_icon)
-                            .unwrap_or_default();
-                        if !entry_key.eq_ignore_ascii_case(wanted_key) {
-                            continue;
-                        }
-                    }
-                }
                 let ilvl = item_json
                     .and_then(|i| i.get("ilvl"))
                     .and_then(|v| v.as_u64())
@@ -3448,9 +3430,9 @@ Unidentified";
         item.selected_unique_icon_key = Some("SacredFlameJewel.png".to_string());
         assert_eq!(item.display_title(), "Prism of Belief — Diamond");
 
-        // While Unidentified, must NOT send `name` (only `type: "Diamond"` + `identified: false`)
+        // While Unidentified with a selected unique name, sends `name` + `type` + `identified: false`
         let s_unid = serde_json::to_string(&build_item_search_payload(&item, SearchOptions::default())).unwrap();
-        assert!(!s_unid.contains(r#""name":"#));
+        assert!(s_unid.contains(r#""name":"Prism of Belief""#));
         assert!(s_unid.contains(r#""type":"Diamond""#));
         assert!(s_unid.contains(r#""identified":{"option":"false"}"#));
 
