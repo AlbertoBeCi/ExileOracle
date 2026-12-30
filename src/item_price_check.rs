@@ -2950,6 +2950,7 @@ pub fn query_trade2_for_item(
 
 /// Sends `Ctrl+C` to the active game window and reads the copied PoE 2 item text from the clipboard.
 pub fn copy_item_under_cursor() -> Option<String> {
+    use windows::core::{w, PCWSTR};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     };
@@ -2958,8 +2959,24 @@ pub fn copy_item_under_cursor() -> Option<String> {
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
         VK_CONTROL,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
 
     unsafe {
+        if !crate::capture::is_poe2_foreground() {
+            let poe_hwnd = FindWindowW(PCWSTR::null(), w!("Path of Exile 2"))
+                .ok()
+                .filter(|h| h.0 as isize != 0)
+                .or_else(|| {
+                    FindWindowW(PCWSTR::null(), w!("Path of Exile"))
+                        .ok()
+                        .filter(|h| h.0 as isize != 0)
+                });
+            if let Some(h) = poe_hwnd {
+                let _ = SetForegroundWindow(h);
+                thread::sleep(Duration::from_millis(35));
+            }
+        }
+
         let before_seq = GetClipboardSequenceNumber();
 
         let mk_key = |vk: u16, up: bool| INPUT {
@@ -2985,11 +3002,14 @@ pub fn copy_item_under_cursor() -> Option<String> {
         ];
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
 
-        for _ in 0..12 {
+        for _ in 0..20 {
             thread::sleep(Duration::from_millis(20));
             if GetClipboardSequenceNumber() != before_seq {
                 break;
             }
+        }
+        if GetClipboardSequenceNumber() == before_seq {
+            return None;
         }
 
         if OpenClipboard(None).is_err() {
@@ -3359,6 +3379,24 @@ Item Level: 82
         assert!(!cold_mod.enabled, "S1 cold res covered by TOT ele res must not be enabled");
         assert!(ms_mod.enabled, "P1 movement speed not covered by TOT must be enabled");
         assert!(chaos_mod.enabled, "S1 chaos res (TOT chaos is disabled) must be enabled");
+    }
+
+    #[test]
+    fn test_parse_simulacrum_splinter_stack() {
+        let clip = "\
+Item Class: Stackable Currency
+Rarity: Currency
+Simulacrum Splinter
+--------
+Stack Size: 11/300
+--------
+Combine 300 Splinters to create a Simulacrum.
+Shift click to unstack.";
+        let item = parse_poe2_clipboard(clip).expect("parsed simulacrum splinter");
+        assert_eq!(item.rarity, ItemRarity::Currency);
+        assert_eq!(item.name, "Simulacrum Splinter");
+        assert_eq!(item.base_type, "Simulacrum Splinter");
+        assert_eq!(item.stack_size, 11);
     }
 
     #[test]
