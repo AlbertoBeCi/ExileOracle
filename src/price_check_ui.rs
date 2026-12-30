@@ -781,7 +781,7 @@ fn decode_png_to_bgra(bytes: &[u8]) -> Option<CachedIcon> {
     let provider = decoder
         .GetPixelDataTransformedAsync(
             BitmapPixelFormat::Bgra8,
-            BitmapAlphaMode::Premultiplied,
+            BitmapAlphaMode::Straight,
             &transform,
             ExifOrientationMode::IgnoreExifOrientation,
             ColorManagementMode::DoNotColorManage,
@@ -860,29 +860,6 @@ unsafe fn draw_cached_icon(
     let Some(icon) = cached else {
         return false;
     };
-    let mut composite = vec![0u8; icon.bgra.len()];
-    let (br, bg, bb) = (bg_col.0 as u32, bg_col.1 as u32, bg_col.2 as u32);
-    for (src, dst) in icon.bgra.chunks_exact(4).zip(composite.chunks_exact_mut(4)) {
-        let a = src[3] as u32;
-        let inv = 255 - a;
-        // Premultiplied BGRA over solid bg_col
-        dst[0] = (src[0] as u32 + (bb * inv + 127) / 255).min(255) as u8;
-        dst[1] = (src[1] as u32 + (bg * inv + 127) / 255).min(255) as u8;
-        dst[2] = (src[2] as u32 + (br * inv + 127) / 255).min(255) as u8;
-        dst[3] = 255;
-    }
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: icon.w,
-            biHeight: -icon.h, // top-down
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
     let dst_w = (r.2 - r.0).max(1);
     let dst_h = (r.3 - r.1).max(1);
     let scale = (dst_w as f32 / icon.w as f32).min(dst_h as f32 / icon.h as f32);
@@ -890,6 +867,63 @@ unsafe fn draw_cached_icon(
     let draw_h = ((icon.h as f32 * scale).round() as i32).max(1);
     let dx = r.0 + (dst_w - draw_w) / 2;
     let dy = r.1 + (dst_h - draw_h) / 2;
+
+    // Area-averaged bilinear resample over solid bg_col to avoid GDI nearest-neighbor speckling
+    let mut out = vec![0u8; (draw_w as usize) * (draw_h as usize) * 4];
+    let (br, bg, bb) = (bg_col.0 as f32, bg_col.1 as f32, bg_col.2 as f32);
+    let sw = icon.w as f32;
+    let sh = icon.h as f32;
+    for oy in 0..draw_h {
+        let sy0 = ((oy as f32) * sh / (draw_h as f32)).floor() as i32;
+        let sy1 = (((oy + 1) as f32) * sh / (draw_h as f32)).ceil() as i32;
+        let sy0 = sy0.clamp(0, icon.h - 1);
+        let sy1 = sy1.clamp(sy0 + 1, icon.h);
+        for ox in 0..draw_w {
+            let sx0 = ((ox as f32) * sw / (draw_w as f32)).floor() as i32;
+            let sx1 = (((ox + 1) as f32) * sw / (draw_w as f32)).ceil() as i32;
+            let sx0 = sx0.clamp(0, icon.w - 1);
+            let sx1 = sx1.clamp(sx0 + 1, icon.w);
+
+            let mut acc_b = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_r = 0.0f32;
+            let mut acc_a = 0.0f32;
+            let mut cnt = 0.0f32;
+            for sy in sy0..sy1 {
+                let row_off = (sy as usize) * (icon.w as usize) * 4;
+                for sx in sx0..sx1 {
+                    let idx = row_off + (sx as usize) * 4;
+                    let a = icon.bgra[idx + 3] as f32 / 255.0;
+                    acc_b += (icon.bgra[idx] as f32) * a;
+                    acc_g += (icon.bgra[idx + 1] as f32) * a;
+                    acc_r += (icon.bgra[idx + 2] as f32) * a;
+                    acc_a += a;
+                    cnt += 1.0;
+                }
+            }
+            let inv_cnt = if cnt > 0.0 { 1.0 / cnt } else { 1.0 };
+            let a = (acc_a * inv_cnt).clamp(0.0, 1.0);
+            let inv_a = 1.0 - a;
+            let di = ((oy as usize) * (draw_w as usize) + (ox as usize)) * 4;
+            out[di] = (acc_b * inv_cnt + bb * inv_a).round().clamp(0.0, 255.0) as u8;
+            out[di + 1] = (acc_g * inv_cnt + bg * inv_a).round().clamp(0.0, 255.0) as u8;
+            out[di + 2] = (acc_r * inv_cnt + br * inv_a).round().clamp(0.0, 255.0) as u8;
+            out[di + 3] = 255;
+        }
+    }
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: draw_w,
+            biHeight: -draw_h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let _ = StretchDIBits(
         hdc,
         dx,
@@ -898,9 +932,9 @@ unsafe fn draw_cached_icon(
         draw_h,
         0,
         0,
-        icon.w,
-        icon.h,
-        Some(composite.as_ptr() as *const _),
+        draw_w,
+        draw_h,
+        Some(out.as_ptr() as *const _),
         &bmi,
         DIB_RGB_COLORS,
         SRCCOPY,
@@ -1223,9 +1257,15 @@ unsafe fn paint_popup(hwnd: HWND) {
                 card_bg,
                 if is_h { p.gold } else { p.border },
             );
-            let icon_r = (cr.0 + 8, cr.1 + 7, cr.0 + 50, cr.3 - 7);
-            draw_round(hdc, icon_r, 5, p.input, p.border_subtle);
-            if !draw_cached_icon(hdc, (icon_r.0 + 2, icon_r.1 + 2, icon_r.2 - 2, icon_r.3 - 2), cand.icon_url.as_deref(), p.input) {
+            let icon_bg = (52, 56, 70);
+            let icon_r = (cr.0 + 8, cr.1 + 6, cr.0 + 66, cr.3 - 6);
+            draw_round(hdc, icon_r, 5, icon_bg, p.border);
+            if !draw_cached_icon(
+                hdc,
+                (icon_r.0 + 2, icon_r.1 + 2, icon_r.2 - 2, icon_r.3 - 2),
+                cand.icon_url.as_deref(),
+                icon_bg,
+            ) {
                 SelectObject(hdc, f_small);
                 SetTextColor(hdc, rgb(p.text_faint));
                 draw_text(hdc, "...", icon_r, DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0);
