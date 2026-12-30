@@ -1598,7 +1598,11 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                     let tip_w = 276i32;
                     let tip_h = 12 + tip_lines.len() as i32 * 16;
-                    let tip_x = if vx + 14 + tip_w <= 1008 { vx + 14 } else { (vx - 14 - tip_w).max(lc.0 + 6) };
+                    let tip_x = if vx + 14 + tip_w <= lc.2 - 6 {
+                        vx + 14
+                    } else {
+                        (vx - 14 - tip_w).max(lc.0 + 6)
+                    };
                     let tip_y = (vy - tip_h / 2).clamp(lc.1 + 8, (lc.3 + 42 - tip_h).max(lc.1 + 8));
                     draw_round_box(hdc, tip_x, tip_y, tip_x + tip_w, tip_y + tip_h, 7, C_SIDEBAR, C_GOLD);
                     SelectObject(hdc, font_small);
