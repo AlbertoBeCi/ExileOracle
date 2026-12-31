@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 static VAAL_BG_CACHE: Mutex<Option<(i32, i32, i32, Vec<u8>)>> = Mutex::new(None);
+static BENTO_BG_CACHE: Mutex<Option<(i32, i32, i32, Vec<u8>)>> = Mutex::new(None);
 
 #[inline]
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
@@ -136,6 +137,279 @@ pub unsafe fn draw_vaal_stone_bg(hdc: HDC, cw: i32, ch: i32, sidebar_w: i32) {
     }
 }
 
+/// Draws a cached orange/magenta/purple gradient mesh background for the Bento Glass theme.
+pub unsafe fn draw_bento_mesh_bg(hdc: HDC, cw: i32, ch: i32, sidebar_w: i32) {
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    let mut guard = BENTO_BG_CACHE.lock().unwrap();
+    let need_build = match *guard {
+        Some((w, h, sw, _)) => w != cw || h != ch || sw != sidebar_w,
+        None => true,
+    };
+    if need_build {
+        let mut buf = vec![0u8; (cw as usize) * (ch as usize) * 4];
+        let fw = cw.max(1) as f32;
+        let fh = ch.max(1) as f32;
+        // Mesh nodes: (nx, ny, radius_sq, (r, g, b), intensity)
+        let blobs: [(f32, f32, f32, (f32, f32, f32), f32); 4] = [
+            (0.28, 0.16, 0.24, (249.0, 115.0, 22.0), 0.36),  // Vivid orange top-left
+            (0.84, 0.22, 0.26, (236.0, 72.0, 153.0), 0.38),  // Vibrant magenta top-right
+            (0.42, 0.84, 0.30, (139.0, 92.0, 246.0), 0.38),  // Deep purple bottom-left
+            (0.88, 0.80, 0.24, (217.0, 70.0, 239.0), 0.28),  // Orchid-magenta bottom-right
+        ];
+        for y in 0..ch {
+            let py = y as f32 / fh;
+            for x in 0..cw {
+                let px = x as f32 / fw;
+                let mut r: f32 = 15.0;
+                let mut g: f32 = 10.0;
+                let mut b: f32 = 25.0;
+
+                for &(bx, by, rad2, col, weight) in &blobs {
+                    let dx = px - bx;
+                    let dy = (py - by) * (fh / fw);
+                    let d2 = dx * dx + dy * dy;
+                    let falloff = (-d2 / rad2).exp() * weight;
+                    r += (col.0 - r) * falloff;
+                    g += (col.1 - g) * falloff;
+                    b += (col.2 - b) * falloff;
+                }
+
+                // Subtle frosted dither to prevent gradient banding
+                let grain = ((hash2d(x, y) & 0xFF) as f32 / 255.0 - 0.5) * 2.2;
+                r += grain;
+                g += grain;
+                b += grain;
+
+                if sidebar_w > 0 && x < sidebar_w {
+                    r = r * 0.58 + 14.0 * 0.42;
+                    g = g * 0.58 + 9.0 * 0.42;
+                    b = b * 0.58 + 22.0 * 0.42;
+                }
+
+                let idx = ((y as usize) * (cw as usize) + (x as usize)) * 4;
+                buf[idx] = b.clamp(0.0, 255.0) as u8;
+                buf[idx + 1] = g.clamp(0.0, 255.0) as u8;
+                buf[idx + 2] = r.clamp(0.0, 255.0) as u8;
+                buf[idx + 3] = 255;
+            }
+        }
+        *guard = Some((cw, ch, sidebar_w, buf));
+    }
+
+    if let Some((_, _, _, ref buf)) = *guard {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: cw,
+                biHeight: -ch,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let _ = StretchDIBits(
+            hdc,
+            0,
+            0,
+            cw,
+            ch,
+            0,
+            0,
+            cw,
+            ch,
+            Some(buf.as_ptr() as *const _),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+
+/// Renders a frosted glassmorphism Bento card by blending the cached mesh background
+/// behind `(l, t, r, b)` with a translucent dark-plum glass tint, specular rim, and soft shadow.
+unsafe fn draw_bento_glass_card(
+    hdc: HDC,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    radius: i32,
+    fill: (u8, u8, u8),
+    border: (u8, u8, u8),
+) {
+    let rad = radius.max(12);
+    // Soft outer drop shadow (2-step)
+    for (off, sh_col) in [(3, (9, 6, 16)), (2, (12, 8, 22))] {
+        let sbr = CreateSolidBrush(rgb(sh_col));
+        let spen = CreatePen(PS_SOLID, 1, rgb(sh_col));
+        let ob = SelectObject(hdc, sbr);
+        let op = SelectObject(hdc, spen);
+        let _ = RoundRect(hdc, l + off, t + off, r + off, b + off, rad, rad);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(sbr);
+        let _ = DeleteObject(spen);
+    }
+
+    let w = r - l;
+    let h = b - t;
+    let guard = BENTO_BG_CACHE.lock().unwrap();
+    if let Some((cw, ch, _, ref bg_buf)) = *guard {
+        if w > 4 && h > 4 && l >= 0 && t >= 0 && r <= cw && b <= ch {
+            let mut card_buf = vec![0u8; (w as usize) * (h as usize) * 4];
+            let r_rad = (rad / 2).max(4) as f32;
+            for py in 0..h {
+                let gy = t + py;
+                let fy = py as f32 / h.max(1) as f32;
+                for px in 0..w {
+                    let gx = l + px;
+                    let idx_bg = ((gy as usize) * (cw as usize) + (gx as usize)) * 4;
+                    let bg_b = bg_buf[idx_bg] as f32;
+                    let bg_g = bg_buf[idx_bg + 1] as f32;
+                    let bg_r = bg_buf[idx_bg + 2] as f32;
+
+                    // Distance to rounded-rect edge for clean anti-aliased corners & specular border
+                    let dx = (r_rad - px as f32).max(px as f32 - (w as f32 - 1.0 - r_rad)).max(0.0);
+                    let dy = (r_rad - py as f32).max(py as f32 - (h as f32 - 1.0 - r_rad)).max(0.0);
+                    let corner_dist = (dx * dx + dy * dy).sqrt();
+                    let in_corner = dx > 0.0 && dy > 0.0;
+                    let inside = !in_corner || corner_dist <= r_rad;
+
+                    let idx_c = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                    if !inside {
+                        card_buf[idx_c] = bg_b as u8;
+                        card_buf[idx_c + 1] = bg_g as u8;
+                        card_buf[idx_c + 2] = bg_r as u8;
+                        card_buf[idx_c + 3] = 255;
+                        continue;
+                    }
+
+                    // Frosted glass: 68% tinted glass + 32% underlying mesh + subtle top sheen
+                    let sheen = (1.0 - fy) * 10.0 - fy * 4.0;
+                    let frost = ((hash2d(gx, gy) & 0xFF) as f32 / 255.0 - 0.5) * 2.0;
+                    let mut cr = bg_r * 0.32 + fill.0 as f32 * 0.68 + sheen + frost;
+                    let mut cg = bg_g * 0.32 + fill.1 as f32 * 0.68 + sheen * 0.8 + frost;
+                    let mut cb = bg_b * 0.32 + fill.2 as f32 * 0.68 + sheen * 1.1 + frost;
+
+                    // Specular glass rim on 1px perimeter
+                    let on_rim = px == 0
+                        || py == 0
+                        || px == w - 1
+                        || py == h - 1
+                        || (in_corner && corner_dist >= r_rad - 1.3);
+                    if on_rim {
+                        let top_left_bias = (1.0 - fy * 0.7) * (1.0 - (px as f32 / w.max(1) as f32) * 0.4);
+                        let rim_r = lerp_rgb(border, (250, 210, 245), top_left_bias * 0.55).0 as f32;
+                        let rim_g = lerp_rgb(border, (250, 210, 245), top_left_bias * 0.55).1 as f32;
+                        let rim_b = lerp_rgb(border, (250, 210, 245), top_left_bias * 0.55).2 as f32;
+                        cr = cr * 0.35 + rim_r * 0.65;
+                        cg = cg * 0.35 + rim_g * 0.65;
+                        cb = cb * 0.35 + rim_b * 0.65;
+                    }
+
+                    card_buf[idx_c] = cb.clamp(0.0, 255.0) as u8;
+                    card_buf[idx_c + 1] = cg.clamp(0.0, 255.0) as u8;
+                    card_buf[idx_c + 2] = cr.clamp(0.0, 255.0) as u8;
+                    card_buf[idx_c + 3] = 255;
+                }
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let _ = StretchDIBits(
+                hdc,
+                l,
+                t,
+                w,
+                h,
+                0,
+                0,
+                w,
+                h,
+                Some(card_buf.as_ptr() as *const _),
+                &bmi,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+            return;
+        }
+    }
+    drop(guard);
+
+    let br = CreateSolidBrush(rgb(fill));
+    let pen = CreatePen(PS_SOLID, 1, rgb(border));
+    let ob = SelectObject(hdc, br);
+    let op = SelectObject(hdc, pen);
+    let _ = RoundRect(hdc, l, t, r, b, rad, rad);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(br);
+    let _ = DeleteObject(pen);
+}
+
+/// Renders a neumorphism pill/button with soft dark bottom-right shadow & soft light top-left rim.
+unsafe fn draw_bento_neumorphic_box(
+    hdc: HDC,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    radius: i32,
+    fill: (u8, u8, u8),
+    border: (u8, u8, u8),
+) {
+    let rad = radius.max(10);
+    // Soft bottom-right outer drop shadow
+    for (off, sh_col) in [(2, (10, 6, 18)), (1, (15, 9, 28))] {
+        let sbr = CreateSolidBrush(rgb(sh_col));
+        let spen = CreatePen(PS_SOLID, 1, rgb(sh_col));
+        let ob = SelectObject(hdc, sbr);
+        let op = SelectObject(hdc, spen);
+        let _ = RoundRect(hdc, l + off, t + off, r + off, b + off, rad, rad);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(sbr);
+        let _ = DeleteObject(spen);
+    }
+
+    // Soft top-left neumorphic light highlight
+    let hi_rim = lerp_rgb(fill, (255, 200, 235), 0.28);
+    let hbr = CreateSolidBrush(rgb(hi_rim));
+    let hpen = CreatePen(PS_SOLID, 1, rgb(hi_rim));
+    let ob = SelectObject(hdc, hbr);
+    let op = SelectObject(hdc, hpen);
+    let _ = RoundRect(hdc, l - 1, t - 1, r - 1, b - 1, rad, rad);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(hbr);
+    let _ = DeleteObject(hpen);
+
+    // Main button body with crisp subtle border
+    let body_col = add_rgb(fill, 4);
+    let br = CreateSolidBrush(rgb(body_col));
+    let pen = CreatePen(PS_SOLID, 1, rgb(lerp_rgb(border, hi_rim, 0.25)));
+    let ob2 = SelectObject(hdc, br);
+    let op2 = SelectObject(hdc, pen);
+    let _ = RoundRect(hdc, l, t, r, b, rad, rad);
+    SelectObject(hdc, ob2);
+    SelectObject(hdc, op2);
+    let _ = DeleteObject(br);
+    let _ = DeleteObject(pen);
+}
+
 /// Draws a small Vaal diamond rivet/gem centered at `(cx, cy)`.
 pub unsafe fn draw_vaal_diamond(
     hdc: HDC,
@@ -207,7 +481,14 @@ pub unsafe fn draw_styled_box(
     fill: (u8, u8, u8),
     border: (u8, u8, u8),
 ) {
-    if !crate::theme::is_exile_oracle_style() {
+    let w = r - l;
+    let h = b - t;
+    if w <= 2 || h <= 2 {
+        return;
+    }
+
+    // Small swatch dots (e.g. 10x10 theme dots) stay clean
+    if w <= 16 && h <= 16 {
         let br = CreateSolidBrush(rgb(fill));
         let pen = CreatePen(PS_SOLID, 1, rgb(border));
         let ob = SelectObject(hdc, br);
@@ -220,14 +501,17 @@ pub unsafe fn draw_styled_box(
         return;
     }
 
-    let w = r - l;
-    let h = b - t;
-    if w <= 2 || h <= 2 {
+    if crate::theme::is_bento_mesh_style() {
+        let is_card = w >= 210 && h >= 74;
+        if is_card {
+            draw_bento_glass_card(hdc, l, t, r, b, radius, fill, border);
+        } else {
+            draw_bento_neumorphic_box(hdc, l, t, r, b, radius, fill, border);
+        }
         return;
     }
 
-    // Small swatch dots (e.g. 10x10 theme dots) stay clean
-    if w <= 16 && h <= 16 {
+    if !crate::theme::is_exile_oracle_style() {
         let br = CreateSolidBrush(rgb(fill));
         let pen = CreatePen(PS_SOLID, 1, rgb(border));
         let ob = SelectObject(hdc, br);

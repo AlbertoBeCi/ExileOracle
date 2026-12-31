@@ -9,6 +9,7 @@ pub enum ThemeId {
     Sakura = 2,
     Ember = 3,
     CyberNeon = 4,
+    BentoMesh = 5,
 }
 
 impl ThemeId {
@@ -18,6 +19,7 @@ impl ThemeId {
             "sakura" | "sakura_kawaii" | "kawaii" => Self::Sakura,
             "ember" | "naranja" | "orange" => Self::Ember,
             "cyber" | "cyberneon" | "neon" => Self::CyberNeon,
+            "bento" | "bentomesh" | "bento_glass" | "glass" | "mesh" => Self::BentoMesh,
             _ => Self::ExileOracle,
         }
     }
@@ -29,6 +31,7 @@ impl ThemeId {
             Self::Sakura => "sakura",
             Self::Ember => "ember",
             Self::CyberNeon => "cyberneon",
+            Self::BentoMesh => "bentomesh",
         }
     }
 
@@ -39,6 +42,7 @@ impl ThemeId {
             Self::Sakura => "Sakura Kawaii",
             Self::Ember => "Naranja Oscuro",
             Self::CyberNeon => "Cyber Neón",
+            Self::BentoMesh => "Bento Glass",
         }
     }
 }
@@ -203,6 +207,33 @@ pub const PALETTE_CYBER_NEON: ThemePalette = ThemePalette {
     text_faint: (86, 108, 140),
     green: (163, 230, 53),
     red: (255, 64, 175),
+};
+
+/// Bento Glass: orange/magenta/purple gradient mesh + glassmorphic cards + neumorphic buttons.
+pub const PALETTE_BENTO_MESH: ThemePalette = ThemePalette {
+    bg: (16, 10, 26),
+    sidebar: (20, 13, 32),
+    card: (28, 19, 42),
+    row_alt: (36, 24, 52),
+    row_hov: (48, 32, 68),
+    input: (24, 16, 38),
+    border: (168, 85, 247),         // Vibrant purple (#A855F7)
+    border_subtle: (92, 54, 130),
+    gold: (249, 115, 22),           // Vivid orange (#F97316)
+    gold_bright: (253, 186, 116),   // Soft warm apricot (#FDBA74)
+    gold_fill: (62, 28, 24),
+    cyan: (236, 72, 153),           // Vibrant magenta (#EC4899)
+    cyan_bright: (249, 168, 212),   // Soft rose magenta (#F9A8D4)
+    cyan_fill: (62, 22, 50),
+    jade: (192, 132, 252),          // Electric purple (#C084FC)
+    jade_bright: (233, 213, 255),
+    jade_fill: (48, 24, 74),
+    text: (250, 245, 255),
+    text_soft: (226, 212, 240),
+    text_muted: (176, 152, 202),
+    text_faint: (126, 104, 154),
+    green: (110, 231, 183),
+    red: (251, 113, 133),
 };
 
 pub const FONT_FAMILIES: [&str; 5] = [
@@ -380,12 +411,17 @@ pub fn active_theme_id() -> ThemeId {
         2 => ThemeId::Sakura,
         3 => ThemeId::Ember,
         4 => ThemeId::CyberNeon,
+        5 => ThemeId::BentoMesh,
         _ => ThemeId::ExileOracle,
     }
 }
 
 pub fn is_exile_oracle_style() -> bool {
     active_theme_id() == ThemeId::ExileOracle
+}
+
+pub fn is_bento_mesh_style() -> bool {
+    active_theme_id() == ThemeId::BentoMesh
 }
 
 pub fn palette() -> ThemePalette {
@@ -395,6 +431,7 @@ pub fn palette() -> ThemePalette {
         ThemeId::Sakura => PALETTE_SAKURA,
         ThemeId::Ember => PALETTE_EMBER,
         ThemeId::CyberNeon => PALETTE_CYBER_NEON,
+        ThemeId::BentoMesh => PALETTE_BENTO_MESH,
     }
 }
 
@@ -408,10 +445,13 @@ mod tests {
         assert_eq!(ThemeId::from_name("sakura"), ThemeId::Sakura);
         assert_eq!(ThemeId::from_name("SAKURA_KAWAII"), ThemeId::Sakura);
         assert_eq!(ThemeId::from_name("obsidian"), ThemeId::Obsidian);
+        assert_eq!(ThemeId::from_name("bentomesh"), ThemeId::BentoMesh);
+        assert_eq!(ThemeId::from_name("bento"), ThemeId::BentoMesh);
         assert_eq!(ThemeId::from_name("unknown"), ThemeId::ExileOracle);
         assert_eq!(ThemeId::ExileOracle.as_str(), "exileoracle");
         assert_eq!(ThemeId::Sakura.as_str(), "sakura");
         assert_eq!(ThemeId::Obsidian.as_str(), "obsidian");
+        assert_eq!(ThemeId::BentoMesh.as_str(), "bentomesh");
         // Verify Sakura has pink/lilac accents and dark background
         assert!(PALETTE_SAKURA.bg.0 < 25 && PALETTE_SAKURA.bg.2 < 25);
         assert!(PALETTE_SAKURA.gold.0 > 220 && PALETTE_SAKURA.gold.2 > 150);

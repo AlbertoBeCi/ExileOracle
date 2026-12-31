@@ -162,12 +162,13 @@ const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 220, 968, 248); // ID 20
 const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 302, 720, 330); // ID 40
 const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 338, 720, 366); // ID 41
 const FIELD_POESESSID_RECT: (i32, i32, i32, i32) = (388, 374, 720, 402); // ID 43
-const BTN_THEME_ORACLE: (i32, i32, i32, i32) = (236, 478, 338, 524); // ID 92
-const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (344, 478, 446, 524); // ID 80
-const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (452, 478, 554, 524); // ID 81
-const BTN_THEME_EMBER: (i32, i32, i32, i32) = (560, 478, 662, 524); // ID 89
-const BTN_THEME_CYBER: (i32, i32, i32, i32) = (668, 478, 774, 524); // ID 90
-const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (782, 478, 888, 524); // ID 88
+const BTN_THEME_ORACLE: (i32, i32, i32, i32) = (236, 478, 322, 524); // ID 92
+const BTN_THEME_OBSIDIAN: (i32, i32, i32, i32) = (327, 478, 413, 524); // ID 80
+const BTN_THEME_SAKURA: (i32, i32, i32, i32) = (418, 478, 504, 524); // ID 81
+const BTN_THEME_EMBER: (i32, i32, i32, i32) = (509, 478, 595, 524); // ID 89
+const BTN_THEME_CYBER: (i32, i32, i32, i32) = (600, 478, 686, 524); // ID 90
+const BTN_THEME_BENTO: (i32, i32, i32, i32) = (691, 478, 777, 524); // ID 95
+const BTN_CURRENCY_FMT: (i32, i32, i32, i32) = (784, 478, 888, 524); // ID 88
 const BTN_LANGUAGE: (i32, i32, i32, i32) = (894, 478, 992, 524); // ID 93
 const FONT_FAMILY_RECTS: [(i32, i32, i32, i32); 5] = [
     (236, 558, 308, 588),
@@ -505,6 +506,9 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
             }
             if in_rect(x, y, BTN_THEME_CYBER) {
                 return Some(90);
+            }
+            if in_rect(x, y, BTN_THEME_BENTO) {
+                return Some(95);
             }
             if in_rect(x, y, BTN_CURRENCY_FMT) {
                 return Some(88);
@@ -880,13 +884,14 @@ unsafe extern "system" fn gui_wnd_proc(
                                     .args(["/C", "start", "", "https://www.pathofexile.com/trade2"])
                                     .spawn();
                             }
-                            80 | 81 | 89 | 90 | 92 => {
+                            80 | 81 | 89 | 90 | 92 | 95 => {
                                 cancel_capture_if_active();
                                 let chosen = match id {
                                     92 => crate::theme::ThemeId::ExileOracle,
                                     81 => crate::theme::ThemeId::Sakura,
                                     89 => crate::theme::ThemeId::Ember,
                                     90 => crate::theme::ThemeId::CyberNeon,
+                                    95 => crate::theme::ThemeId::BentoMesh,
                                     _ => crate::theme::ThemeId::Obsidian,
                                 };
                                 crate::theme::set_active_theme(chosen);
@@ -1342,6 +1347,9 @@ unsafe fn paint_gui(hwnd: HWND) {
         crate::vaal_ui::draw_vaal_stone_bg(hdc, cw, ch, SIDEBAR_W);
         draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER, 1);
         draw_vline(hdc, SIDEBAR_W + 2, 0, ch, C_BORDER_SUBTLE, 1);
+    } else if crate::theme::is_bento_mesh_style() {
+        crate::vaal_ui::draw_bento_mesh_bg(hdc, cw, ch, SIDEBAR_W);
+        draw_vline(hdc, SIDEBAR_W, 0, ch, C_BORDER_SUBTLE, 1);
     } else {
         fill_rect_rgb(hdc, 0, 0, cw, ch, C_BG);
         fill_rect_rgb(hdc, 0, 0, SIDEBAR_W, ch, C_SIDEBAR);
@@ -2344,6 +2352,16 @@ unsafe fn paint_gui(hwnd: HWND) {
                         crate::theme::PALETTE_CYBER_NEON.bg,
                         crate::theme::PALETTE_CYBER_NEON.gold,
                         crate::theme::PALETTE_CYBER_NEON.jade,
+                    ),
+                    (
+                        95usize,
+                        crate::theme::ThemeId::BentoMesh,
+                        BTN_THEME_BENTO,
+                        "Bento Glass",
+                        "Naranja, magenta, púrpura",
+                        crate::theme::PALETTE_BENTO_MESH.gold,
+                        crate::theme::PALETTE_BENTO_MESH.cyan,
+                        crate::theme::PALETTE_BENTO_MESH.jade,
                     ),
                 ] {
                     let is_sel = active_theme == tid;
