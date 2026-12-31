@@ -490,9 +490,14 @@ impl ParsedItem {
             }
         };
         for m in &mut self.mods {
+            let is_exact_waystone_prop = matches!(
+                m.template.as_str(),
+                "monster level: #" | "waystone tier: #" | "revives available: #"
+            );
+            let mod_factor = if is_exact_waystone_prop { 1.0 } else { factor };
             if let Some(v) = m.value {
                 m.min_filter = Some(if v > 0.0 {
-                    (v * factor).floor().max(1.0)
+                    (v * mod_factor).floor().max(1.0)
                 } else {
                     v
                 });
@@ -1739,9 +1744,9 @@ impl Trade2StatsDb {
             }
             m.stat_id = self.resolve_mod(m.kind, &m.template, is_local);
             if let Some(ref sid) = m.stat_id {
-                if is_waystone && m.kind == ModKind::Explicit {
-                    m.enabled = true;
-                    m.is_primary = true;
+                if is_waystone {
+                    m.enabled = false;
+                    m.is_primary = false;
                 }
                 if self.no_value_stats.contains(sid)
                     || m.template
@@ -1752,6 +1757,114 @@ impl Trade2StatsDb {
                 }
             } else {
                 m.enabled = false;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ItemsCacheFile {
+    updated_at_unix: u64,
+    #[serde(default)]
+    cache_version: u32,
+    base_types_desc: Vec<String>,
+}
+
+/// Cached catalog of official PoE 2 base item types from `api/trade2/data/items`.
+/// Used to extract the exact base type from Magic item names (e.g. "Devastating Warmonger Bow of Unmaking" -> "Warmonger Bow").
+#[derive(Debug, Default)]
+pub struct Trade2ItemsDb {
+    pub base_types_desc: Vec<String>,
+}
+
+impl Trade2ItemsDb {
+    pub fn load_or_fetch() -> Self {
+        let path = app_dir().join("trade2_items_cache.json");
+        if path.exists() {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(file) = serde_json::from_str::<ItemsCacheFile>(&raw) {
+                    if file.cache_version >= 1
+                        && now_unix().saturating_sub(file.updated_at_unix) < STATS_CACHE_TTL_SECS
+                        && !file.base_types_desc.is_empty()
+                    {
+                        return Self {
+                            base_types_desc: file.base_types_desc,
+                        };
+                    }
+                }
+            }
+        }
+        Self::fetch_and_save().unwrap_or_default()
+    }
+
+    fn fetch_and_save() -> Result<Self, String> {
+        let client = Client::builder()
+            .user_agent(TRADE_UA)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| format!("HTTP client: {e}"))?;
+        let resp = client
+            .get("https://www.pathofexile.com/api/trade2/data/items")
+            .header("Accept", "application/json")
+            .send()
+            .map_err(|e| format!("Trade 2 items fetch: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Trade 2 items HTTP {}", resp.status()));
+        }
+        let body: Value = resp.json().map_err(|e| format!("JSON items: {e}"))?;
+        let mut set = std::collections::HashSet::new();
+        if let Some(groups) = body.get("result").and_then(|v| v.as_array()) {
+            for g in groups {
+                if let Some(entries) = g.get("entries").and_then(|v| v.as_array()) {
+                    for e in entries {
+                        if let Some(t) = e.get("type").and_then(|v| v.as_str()) {
+                            let trimmed = t.trim();
+                            if !trimmed.is_empty() {
+                                set.insert(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut list: Vec<String> = set.into_iter().collect();
+        list.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        let cache = ItemsCacheFile {
+            updated_at_unix: now_unix(),
+            cache_version: 1,
+            base_types_desc: list.clone(),
+        };
+        if let Ok(json_str) = serde_json::to_string(&cache) {
+            let _ = fs::write(app_dir().join("trade2_items_cache.json"), json_str);
+        }
+        Ok(Self {
+            base_types_desc: list,
+        })
+    }
+
+    pub fn resolve_magic_base_type(&self, full_name: &str) -> Option<String> {
+        let trimmed = full_name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        for bt in &self.base_types_desc {
+            if let Some(idx) = trimmed.find(bt.as_str()) {
+                let left_ok = idx == 0 || trimmed.as_bytes()[idx - 1] == b' ';
+                let right_idx = idx + bt.len();
+                let right_ok =
+                    right_idx == trimmed.len() || trimmed.as_bytes()[right_idx] == b' ';
+                if left_ok && right_ok {
+                    return Some(bt.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn resolve_magic_item(&self, item: &mut ParsedItem) {
+        if item.rarity == ItemRarity::Magic && !item.unidentified {
+            if let Some(bt) = self.resolve_magic_base_type(&item.base_type) {
+                item.base_type = bt;
             }
         }
     }
@@ -2786,7 +2899,17 @@ pub fn query_trade2_for_item(
         ));
     }
     if !status.is_success() {
-        return Err(format!("Trade 2 devolvió HTTP {status}"));
+        let detail = resp.text().ok().and_then(|t| {
+            serde_json::from_str::<Value>(&t).ok().and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+            })
+        });
+        return Err(match detail {
+            Some(msg) => format!("Trade 2 devolvió HTTP {status}: {msg}"),
+            None => format!("Trade 2 devolvió HTTP {status}"),
+        });
     }
     let body: Value = resp.json().map_err(|e| format!("JSON search: {e}"))?;
     let query_id = body
@@ -4009,5 +4132,96 @@ Map contains 2 additional Strongboxes — Unscalable Value";
             .find(|m| m.template == "map contains # additional strongboxes")
             .expect("strongboxes mod");
         assert_eq!(sb.stat_id.as_deref(), Some("explicit.stat_3040603554"));
+    }
+
+    #[test]
+    fn test_magic_bow_base_type_extraction_and_payload() {
+        let clip = "\
+Item Class: Bows
+Rarity: Magic
+Devastating Warmonger Bow of Unmaking
+--------
+Physical Damage: 51-95
+Critical Hit Chance: 8.05%
+Attacks per Second: 1.25
+--------
+Requirements:
+Level: 77
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Devastating\" (Tier: 1) }
+92% increased Elemental Damage with Attacks
+{ Suffix Modifier \"of Unmaking\" (Tier: 1) }
+61% increased Critical Hit Chance";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed magic bow");
+        let idb = Trade2ItemsDb {
+            base_types_desc: vec![
+                "Warmonger Bow".to_string(),
+                "Composite Bow".to_string(),
+                "Shortbow".to_string(),
+            ],
+        };
+        idb.resolve_magic_item(&mut item);
+        assert_eq!(item.base_type, "Warmonger Bow");
+
+        item.filter_base = true;
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        assert_eq!(
+            payload.pointer("/query/type").and_then(|v| v.as_str()),
+            Some("Warmonger Bow")
+        );
+    }
+
+    #[test]
+    fn test_waystone_t16_preserves_tier_on_preset_and_does_not_auto_enable_random_explicit_mods() {
+        let clip = "\
+Item Class: Waystones
+Rarity: Rare
+Grim Frontier
+Waystone (Tier 16)
+--------
+Monster Level: 80
+Revives Available: 0 (augmented)
+Item Rarity: +40% (augmented)
+Monster Effectiveness: +41% (augmented)
+Waystone Drop Chance: +80% (augmented)
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"\" (Tier: 1) }
+Monsters have 15% chance to inflict Bleeding on Hit
+--------
+Corrupted";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed t16 waystone");
+        let mut by_group_template = HashMap::new();
+        by_group_template.insert(
+            "explicit|monsters have #% chance to inflict bleeding on hit".to_string(),
+            "explicit.stat_2506820610".to_string(),
+        );
+        let sdb = Trade2StatsDb {
+            by_group_template,
+            no_value_stats: std::collections::HashSet::new(),
+        };
+        sdb.bind_item_mods(&mut item);
+
+        let bleed = item
+            .mods
+            .iter()
+            .find(|m| m.stat_id.as_deref() == Some("explicit.stat_2506820610"))
+            .expect("bleed mod");
+        assert!(
+            !bleed.enabled,
+            "random explicit waystone mod should not be auto-enabled by bind_item_mods"
+        );
+
+        item.apply_preset(SearchPreset::QuickPrice);
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let tier = payload
+            .pointer("/query/filters/map_filters/filters/map_tier/min")
+            .and_then(|v| v.as_f64());
+        assert_eq!(tier, Some(16.0));
     }
 }

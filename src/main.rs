@@ -320,11 +320,17 @@ fn main() {
         let gui_ref = Arc::clone(&gui_state);
         let pc_flag = Arc::clone(&price_check_flag);
         let stats_db = Arc::new(RwLock::new(item_price_check::Trade2StatsDb::default()));
+        let items_db = Arc::new(RwLock::new(item_price_check::Trade2ItemsDb::default()));
         let stats_loader = Arc::clone(&stats_db);
+        let items_loader = Arc::clone(&items_db);
         thread::spawn(move || {
             let loaded = item_price_check::Trade2StatsDb::load_or_fetch();
             if let Ok(mut w) = stats_loader.write() {
                 *w = loaded;
+            }
+            let loaded_items = item_price_check::Trade2ItemsDb::load_or_fetch();
+            if let Ok(mut w) = items_loader.write() {
+                *w = loaded_items;
             }
         });
         thread::spawn(move || loop {
@@ -350,6 +356,9 @@ fn main() {
                 );
                 continue;
             };
+            if let Ok(idb) = items_db.read() {
+                idb.resolve_magic_item(&mut item);
+            }
             if let Ok(sdb) = stats_db.read() {
                 sdb.bind_item_mods(&mut item);
             }
