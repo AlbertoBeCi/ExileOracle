@@ -229,6 +229,52 @@ pub unsafe fn draw_bento_mesh_bg(hdc: HDC, cw: i32, ch: i32, sidebar_w: i32) {
     }
 }
 
+/// Samples the exact frosted-glass card pixels for a sub-rectangle `(dst_x, dst_y, w, h)`
+/// inside a Bento card spanning vertically `[card_t .. card_t + card_h]`, so charts blend
+/// seamlessly into the glassmorphism card instead of looking like opaque stickers.
+pub fn sample_bento_glass_rect(
+    dst_x: i32,
+    dst_y: i32,
+    w: i32,
+    h: i32,
+    card_t: i32,
+    card_h: i32,
+    fill: (u8, u8, u8),
+) -> Option<Vec<u8>> {
+    if w <= 0 || h <= 0 || !crate::theme::is_bento_mesh_style() {
+        return None;
+    }
+    let guard = BENTO_BG_CACHE.lock().unwrap();
+    let (cw, ch, _, ref bg_buf) = (*guard).as_ref()?;
+    if dst_x < 0 || dst_y < 0 || dst_x + w > *cw || dst_y + h > *ch {
+        return None;
+    }
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    let ch_f = card_h.max(1) as f32;
+    for py in 0..h {
+        let gy = dst_y + py;
+        let fy = ((gy - card_t) as f32 / ch_f).clamp(0.0, 1.0);
+        let sheen = (1.0 - fy) * 10.0 - fy * 4.0;
+        for px in 0..w {
+            let gx = dst_x + px;
+            let idx_bg = ((gy as usize) * (*cw as usize) + (gx as usize)) * 4;
+            let bg_b = bg_buf[idx_bg] as f32;
+            let bg_g = bg_buf[idx_bg + 1] as f32;
+            let bg_r = bg_buf[idx_bg + 2] as f32;
+            let frost = ((hash2d(gx, gy) & 0xFF) as f32 / 255.0 - 0.5) * 2.0;
+            let cr = bg_r * 0.32 + fill.0 as f32 * 0.68 + sheen + frost;
+            let cg = bg_g * 0.32 + fill.1 as f32 * 0.68 + sheen * 0.8 + frost;
+            let cb = bg_b * 0.32 + fill.2 as f32 * 0.68 + sheen * 1.1 + frost;
+            let idx_o = ((py as usize) * (w as usize) + (px as usize)) * 4;
+            out[idx_o] = cb.clamp(0.0, 255.0) as u8;
+            out[idx_o + 1] = cg.clamp(0.0, 255.0) as u8;
+            out[idx_o + 2] = cr.clamp(0.0, 255.0) as u8;
+            out[idx_o + 3] = 255;
+        }
+    }
+    Some(out)
+}
+
 /// Renders a frosted glassmorphism Bento card by blending the cached mesh background
 /// behind `(l, t, r, b)` with a translucent dark-plum glass tint, specular rim, and soft shadow.
 unsafe fn draw_bento_glass_card(

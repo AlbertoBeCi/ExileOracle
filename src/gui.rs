@@ -1551,13 +1551,33 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let chart_y = lc.1 + 52;
                 let chart_w = (lc.2 - 18 - chart_x).max(60);
                 let chart_h = 98;
-                let (chart_buf, min_v, max_v) = render_area_chart_bgra(
-                    chart_w as usize,
-                    chart_h as usize,
-                    C_CARD,
-                    &values,
-                    C_GOLD,
-                );
+                let (chart_buf, min_v, max_v) = if let Some(mut glass_buf) =
+                    crate::vaal_ui::sample_bento_glass_rect(
+                        chart_x,
+                        chart_y,
+                        chart_w,
+                        chart_h,
+                        lc.1,
+                        lc.3 - lc.1,
+                        C_CARD,
+                    ) {
+                    let (mn, mx) = crate::charts::render_area_chart_on_bgra(
+                        &mut glass_buf,
+                        chart_w as usize,
+                        chart_h as usize,
+                        &values,
+                        C_GOLD,
+                    );
+                    (glass_buf, mn, mx)
+                } else {
+                    render_area_chart_bgra(
+                        chart_w as usize,
+                        chart_h as usize,
+                        C_CARD,
+                        &values,
+                        C_GOLD,
+                    )
+                };
                 blit_bgra(hdc, chart_x, chart_y, chart_w, chart_h, &chart_buf);
 
                 // Y-axis min/max labels
@@ -1678,14 +1698,31 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let d_size = 112i32;
                 let d_x = rc.0 + 16;
                 let d_y = rc.1 + 52;
-                let d_buf = render_donut_chart_bgra(d_size as usize, C_CARD, &st.stash_breakdown);
+                let d_buf = if let Some(mut glass_buf) = crate::vaal_ui::sample_bento_glass_rect(
+                    d_x,
+                    d_y,
+                    d_size,
+                    d_size,
+                    rc.1,
+                    rc.3 - rc.1,
+                    C_CARD,
+                ) {
+                    crate::charts::render_donut_chart_on_bgra(
+                        &mut glass_buf,
+                        d_size as usize,
+                        &st.stash_breakdown,
+                    );
+                    glass_buf
+                } else {
+                    render_donut_chart_bgra(d_size as usize, C_CARD, &st.stash_breakdown)
+                };
                 blit_bgra(hdc, d_x, d_y, d_size, d_size, &d_buf);
 
                 let donut_div = st.last_stash.as_ref().map(|v| v.total_div).unwrap_or(0.0);
-                // Donut center total
+                // Donut center total (shifted slightly up to match 3D tilted ring center)
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_TEXT));
-                draw_text_centered(hdc, &format!("{donut_div:.1}d"), d_x, d_y, d_x + d_size, d_y + d_size);
+                draw_text_centered(hdc, &format!("{donut_div:.1}d"), d_x, d_y - 4, d_x + d_size, d_y + d_size - 6);
 
                 // Legend on right of donut
                 let mut ly = rc.1 + 54;

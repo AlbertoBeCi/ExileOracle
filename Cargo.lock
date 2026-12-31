@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "runepolle"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "chrono",
  "reqwest",
