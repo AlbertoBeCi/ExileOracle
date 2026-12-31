@@ -288,7 +288,19 @@ fn main() {
     if !init_cache.tabs.is_empty() {
         init_daily.sync_from_cache(&init_cache);
     }
-    let init_stash_count = shared_db.read().map(|d| d.cache.stash_items.len()).unwrap_or(0);
+    let (init_last_stash, init_breakdown, init_stash_count) = {
+        let g = shared_db.read().unwrap();
+        let combined = init_cache.to_combined_valuation(
+            &g.cache.rates,
+            &cfg.account_name,
+            &init_league,
+        );
+        let bd = combined
+            .as_ref()
+            .map(|v| stash_history::compute_category_breakdown(v, &g))
+            .unwrap_or_default();
+        (combined, bd, g.cache.stash_items.len())
+    };
     let gui_state = Arc::new(Mutex::new(GuiState {
         league: init_league,
         item_count: init_count,
@@ -298,11 +310,11 @@ fn main() {
         status_text: i18n::format_ready_status(&cfg.hotkey_scan),
         status_kind: StatusKind::Ready,
         last_rows: Vec::new(),
-        last_stash: None,
+        last_stash: init_last_stash,
         stash_history: init_history,
         stash_cache: init_cache,
         daily_balance: init_daily,
-        stash_breakdown: Vec::new(),
+        stash_breakdown: init_breakdown,
         logs: init_logs,
     }));
 
@@ -947,10 +959,6 @@ fn main() {
                                     "No hay ítems públicos sin precio en \"{tab_disp}\". Pon la pestaña pública sin precio."
                                 ));
                             }
-                            let breakdown = {
-                                let db_guard = db_ref.read().unwrap();
-                                stash_history::compute_category_breakdown(&val, &db_guard)
-                            };
                             let val_for_gui = val.clone();
                             if scan_all_public {
                                 // Show Trade 2 public scan results directly inside the GUI window
@@ -979,6 +987,7 @@ fn main() {
                                 notify_overlay_update();
                             }
 
+                            let rates_now = db_ref.read().unwrap().cache.rates.clone();
                             if let Ok(mut gst) = gui_ref.lock() {
                                 let diff = gst
                                     .stash_cache
@@ -993,8 +1002,15 @@ fn main() {
                                     &diff,
                                 );
                                 let (day_div, _, _, _) = cache_copy.totals();
-                                gst.last_stash = Some(val_for_gui);
-                                gst.stash_breakdown = breakdown;
+                                let merged_val = cache_copy
+                                    .to_combined_valuation(&rates_now, &account_name, &league_now)
+                                    .unwrap_or(val_for_gui);
+                                let merged_breakdown = {
+                                    let db_guard = db_ref.read().unwrap();
+                                    stash_history::compute_category_breakdown(&merged_val, &db_guard)
+                                };
+                                gst.last_stash = Some(merged_val);
+                                gst.stash_breakdown = merged_breakdown;
                                 gst.last_rows = summary_rows;
                                 gst.status_kind = StatusKind::Ready;
                                 if scan_all_public {

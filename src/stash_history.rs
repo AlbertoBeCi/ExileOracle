@@ -79,6 +79,8 @@ pub struct CachedItem {
     pub name: String,
     pub qty: u32,
     pub total_div: f64,
+    #[serde(default)]
+    pub rarity: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -134,6 +136,31 @@ pub fn save_stash_cache(cache: &StashCache) -> Result<(), String> {
         .map_err(|e| format!("Error serializando caché del alijo: {e}"))?;
     fs::write(stash_cache_path(), json)
         .map_err(|e| format!("Error guardando caché del alijo: {e}"))
+}
+
+fn aggregate_cached_items<'a, I>(items: I) -> Vec<CachedItem>
+where
+    I: IntoIterator<Item = &'a crate::stash_api::StashItem>,
+{
+    let mut agg: HashMap<String, (u32, f64, String)> = HashMap::new();
+    for it in items {
+        let e = agg
+            .entry(it.name.clone())
+            .or_insert_with(|| (0, 0.0, it.rarity.clone()));
+        e.0 += it.stack_size;
+        e.1 += it.total_div;
+        if e.2.is_empty() && !it.rarity.is_empty() {
+            e.2 = it.rarity.clone();
+        }
+    }
+    agg.into_iter()
+        .map(|(name, (qty, total_div, rarity))| CachedItem {
+            name,
+            qty,
+            total_div,
+            rarity,
+        })
+        .collect()
 }
 
 fn is_currency_tab_items(items: &[&crate::stash_api::StashItem], label: &str) -> bool {
@@ -218,6 +245,68 @@ impl StashCache {
         list
     }
 
+    /// Reconstructs a combined `StashValuation` across all cached tabs (public + local OCR)
+    /// so the Donut breakdown and Snapshot Details table always show every valued tab together.
+    pub fn to_combined_valuation(
+        &self,
+        rates: &crate::prices::CurrencyRates,
+        account_name: &str,
+        league: &str,
+    ) -> Option<StashValuation> {
+        if self.tabs.is_empty() {
+            return None;
+        }
+        let ex_per_div = rates.exalted_per_divine.max(1.0);
+        let cha_per_div = rates.chaos_per_divine.max(1.0);
+        let mut items = Vec::new();
+        let (mut total_div, mut total_ex, mut total_cha) = (0.0, 0.0, 0.0);
+        let (mut priced_count, mut unpriced_count) = (0usize, 0usize);
+
+        for tab in self.tabs.values() {
+            total_div += tab.total_div;
+            total_ex += tab.total_ex;
+            total_cha += tab.total_cha;
+            for it in &tab.items {
+                let has_price = it.total_div > 0.0;
+                if has_price {
+                    priced_count += 1;
+                } else {
+                    unpriced_count += 1;
+                }
+                items.push(crate::stash_api::StashItem {
+                    listing_id: String::new(),
+                    name: it.name.clone(),
+                    base_type: String::new(),
+                    rarity: it.rarity.clone(),
+                    stack_size: it.qty,
+                    stash_name: tab.label.clone(),
+                    x: 0,
+                    y: 0,
+                    has_price,
+                    total_div: it.total_div,
+                    total_ex: it.total_div * ex_per_div,
+                    total_cha: it.total_div * cha_per_div,
+                });
+            }
+        }
+
+        Some(StashValuation {
+            account_name: account_name.to_string(),
+            tab_filter: String::new(),
+            league: league.to_string(),
+            items,
+            total_div,
+            total_ex,
+            total_cha,
+            priced_count,
+            unpriced_count,
+            rare_count: 0,
+            total_account_unpriced: 0,
+            truncated: false,
+            tab_badges: Vec::new(),
+        })
+    }
+
     /// Updates the cache with either a full public Trade 2 scan (`is_full_public == true`)
     /// or a single-tab OCR scan (`Currency` / `Essences`), deduplicating overlapping tabs
     /// and returning the real diff against what was previously cached.
@@ -253,25 +342,14 @@ impl StashCache {
                     format!("tab:{}", label.to_ascii_lowercase())
                 };
                 let (mut td, mut te, mut tc) = (0.0, 0.0, 0.0);
-                let mut agg: HashMap<String, (u32, f64)> = HashMap::new();
                 for it in &items {
                     if it.has_price {
                         td += it.total_div;
                         te += it.total_ex;
                         tc += it.total_cha;
                     }
-                    let e = agg.entry(it.name.clone()).or_insert((0, 0.0));
-                    e.0 += it.stack_size;
-                    e.1 += it.total_div;
                 }
-                let cached_items = agg
-                    .into_iter()
-                    .map(|(name, (qty, total_div))| CachedItem {
-                        name,
-                        qty,
-                        total_div,
-                    })
-                    .collect();
+                let cached_items = aggregate_cached_items(items.iter().copied());
                 self.tabs.insert(
                     key.clone(),
                     CachedTab {
@@ -301,20 +379,7 @@ impl StashCache {
                 )
             };
 
-            let mut agg: HashMap<String, (u32, f64)> = HashMap::new();
-            for it in &val.items {
-                let e = agg.entry(it.name.clone()).or_insert((0, 0.0));
-                e.0 += it.stack_size;
-                e.1 += it.total_div;
-            }
-            let cached_items = agg
-                .into_iter()
-                .map(|(name, (qty, total_div))| CachedItem {
-                    name,
-                    qty,
-                    total_div,
-                })
-                .collect();
+            let cached_items = aggregate_cached_items(val.items.iter());
             self.tabs.insert(
                 key.clone(),
                 CachedTab {
