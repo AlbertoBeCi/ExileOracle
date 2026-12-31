@@ -417,36 +417,59 @@ unsafe fn draw_bento_neumorphic_box(
     fill: (u8, u8, u8),
     border: (u8, u8, u8),
 ) {
-    let rad = radius.max(10);
-    // Soft bottom-right outer drop shadow
-    for (off, sh_col) in [(2, (10, 6, 18)), (1, (15, 9, 28))] {
-        let sbr = CreateSolidBrush(rgb(sh_col));
-        let spen = CreatePen(PS_SOLID, 1, rgb(sh_col));
+    let w = r - l;
+    let h = b - t;
+    let is_compact = w <= 36 || h <= 24;
+    let rad = if is_compact {
+        radius.max(4).min(h / 2)
+    } else {
+        radius.max(8)
+    };
+
+    if is_compact {
+        // Compact inline controls (- / +, checkboxes, mod rows): keep shadow tight so it never
+        // overflows or clips against parent row borders.
+        let sbr = CreateSolidBrush(rgb((10, 6, 18)));
+        let spen = CreatePen(PS_SOLID, 1, rgb((10, 6, 18)));
         let ob = SelectObject(hdc, sbr);
         let op = SelectObject(hdc, spen);
-        let _ = RoundRect(hdc, l + off, t + off, r + off, b + off, rad, rad);
+        let _ = RoundRect(hdc, l + 1, t + 1, r + 1, b + 1, rad, rad);
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
         let _ = DeleteObject(sbr);
         let _ = DeleteObject(spen);
+    } else {
+        // Soft bottom-right outer drop shadow
+        for (off, sh_col) in [(2, (10, 6, 18)), (1, (15, 9, 28))] {
+            let sbr = CreateSolidBrush(rgb(sh_col));
+            let spen = CreatePen(PS_SOLID, 1, rgb(sh_col));
+            let ob = SelectObject(hdc, sbr);
+            let op = SelectObject(hdc, spen);
+            let _ = RoundRect(hdc, l + off, t + off, r + off, b + off, rad, rad);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let _ = DeleteObject(sbr);
+            let _ = DeleteObject(spen);
+        }
+
+        // Soft top-left neumorphic light highlight
+        let hi_rim = lerp_rgb(fill, (255, 200, 235), 0.28);
+        let hbr = CreateSolidBrush(rgb(hi_rim));
+        let hpen = CreatePen(PS_SOLID, 1, rgb(hi_rim));
+        let ob = SelectObject(hdc, hbr);
+        let op = SelectObject(hdc, hpen);
+        let _ = RoundRect(hdc, l - 1, t - 1, r - 1, b - 1, rad, rad);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(hbr);
+        let _ = DeleteObject(hpen);
     }
 
-    // Soft top-left neumorphic light highlight
-    let hi_rim = lerp_rgb(fill, (255, 200, 235), 0.28);
-    let hbr = CreateSolidBrush(rgb(hi_rim));
-    let hpen = CreatePen(PS_SOLID, 1, rgb(hi_rim));
-    let ob = SelectObject(hdc, hbr);
-    let op = SelectObject(hdc, hpen);
-    let _ = RoundRect(hdc, l - 1, t - 1, r - 1, b - 1, rad, rad);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    let _ = DeleteObject(hbr);
-    let _ = DeleteObject(hpen);
-
     // Main button body with crisp subtle border
+    let hi_rim = lerp_rgb(fill, (255, 200, 235), 0.24);
     let body_col = add_rgb(fill, 4);
     let br = CreateSolidBrush(rgb(body_col));
-    let pen = CreatePen(PS_SOLID, 1, rgb(lerp_rgb(border, hi_rim, 0.25)));
+    let pen = CreatePen(PS_SOLID, 1, rgb(lerp_rgb(border, hi_rim, 0.22)));
     let ob2 = SelectObject(hdc, br);
     let op2 = SelectObject(hdc, pen);
     let _ = RoundRect(hdc, l, t, r, b, rad, rad);
