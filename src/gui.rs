@@ -141,8 +141,6 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
 // Top-right primary action button & responsive layout helper
 #[derive(Debug, Clone, Copy)]
 struct GuiLayout {
-    cw: i32,
-    ch: i32,
     rx: i32,
     extra_w: i32,
     btn_primary_scan: (i32, i32, i32, i32),
@@ -171,8 +169,9 @@ impl GuiLayout {
     fn from_client(cw: i32, ch: i32) -> Self {
         let rx = (cw - 16).max(1008);
         let extra_w = (rx - 1008).max(0);
-        let lc = (SIDEBAR_W + 24, 78, rx - 318, 250);
-        let rc = (rx - 304, 78, rx, 250);
+        let rc_w = (304 + (extra_w * 20) / 100).min(420);
+        let lc = (SIDEBAR_W + 24, 78, rx - rc_w - 14, 250);
+        let rc = (rx - rc_w, 78, rx, 250);
         let tc = (SIDEBAR_W + 24, 262, rx, (ch - 34).max(620));
         let btn_scan_all = (rx - 172, 294, rx - 16, 326);
         let btn_reset_day = (rx - 250, 294, rx - 180, 326);
@@ -191,8 +190,6 @@ impl GuiLayout {
         let guide_visible = (((tc.3 - 12 - 138) / 58).max(GUIDE_VISIBLE as i32)) as usize;
 
         Self {
-            cw,
-            ch,
             rx,
             extra_w,
             btn_primary_scan: (rx - 204, 16, rx, 50),
@@ -1826,12 +1823,12 @@ unsafe fn paint_gui(hwnd: HWND) {
                 // Legend on right of donut
                 let mut ly = rc.1 + 54;
                 for sl in st.stash_breakdown.iter().take(5) {
-                    draw_round_box(hdc, rc.0 + 142, ly + 4, rc.0 + 152, ly + 14, 5, sl.color, sl.color);
+                    draw_round_box(hdc, rc.0 + 136, ly + 4, rc.0 + 146, ly + 14, 5, sl.color, sl.color);
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                    draw_text_line(hdc, &sl.label, rc.0 + 158, ly, rc.2 - 66, ly + 18);
+                    draw_text_line(hdc, &sl.label, rc.0 + 152, ly, rc.2 - 88, ly + 18);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_right(hdc, &format!("{:.2}d", sl.value_div), rc.2 - 62, ly, rc.2 - 14, ly + 18);
+                    draw_text_right(hdc, &format!("{:.2}d", sl.value_div), rc.2 - 86, ly, rc.2 - 14, ly + 18);
                     ly += 21;
                 }
                 if st.stash_breakdown.is_empty() {
