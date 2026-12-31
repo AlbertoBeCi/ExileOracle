@@ -26,9 +26,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, LoadCursorW, LoadIconW,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, DI_NORMAL, HICON,
-    IDC_HAND, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    IDC_HAND, MINMAXINFO, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -137,19 +138,96 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
     (105, ActiveView::Settings, "Ajustes", (10, 584, 182, 622)),
 ];
 
-// Top-right primary action button (Precios/Act. moved to Ajustes -> Actualizar)
-const BTN_PRIMARY_SCAN: (i32, i32, i32, i32) = (804, 16, 1008, 50); // ID 0
+// Top-right primary action button & responsive layout helper
+#[derive(Debug, Clone, Copy)]
+struct GuiLayout {
+    cw: i32,
+    ch: i32,
+    rx: i32,
+    extra_w: i32,
+    btn_primary_scan: (i32, i32, i32, i32),
+    lc: (i32, i32, i32, i32),
+    rc: (i32, i32, i32, i32),
+    tc: (i32, i32, i32, i32),
+    btn_reset_day: (i32, i32, i32, i32),
+    btn_scan_all: (i32, i32, i32, i32),
+    search_rect: (i32, i32, i32, i32),
+    name_x1: i32,
+    orig_x0: i32,
+    orig_x1: i32,
+    qty_x0: i32,
+    qty_x1: i32,
+    unit_x0: i32,
+    unit_x1: i32,
+    val_x0: i32,
+    sort_name_rect: (i32, i32, i32, i32),
+    sort_qty_rect: (i32, i32, i32, i32),
+    sort_val_rect: (i32, i32, i32, i32),
+    table_visible: usize,
+    guide_visible: usize,
+}
+
+impl GuiLayout {
+    fn from_client(cw: i32, ch: i32) -> Self {
+        let rx = (cw - 16).max(1008);
+        let extra_w = (rx - 1008).max(0);
+        let lc = (SIDEBAR_W + 24, 78, rx - 318, 250);
+        let rc = (rx - 304, 78, rx, 250);
+        let tc = (SIDEBAR_W + 24, 262, rx, (ch - 34).max(620));
+        let btn_scan_all = (rx - 172, 294, rx - 16, 326);
+        let btn_reset_day = (rx - 250, 294, rx - 180, 326);
+        let search_rect = (228, 294, 512 + extra_w / 3, 326);
+
+        let val_x0 = rx - 274 - (extra_w * 35) / 100;
+        let unit_x0 = val_x0 - 92;
+        let unit_x1 = val_x0 - 10;
+        let qty_x0 = unit_x0 - 66;
+        let qty_x1 = unit_x0 - 6;
+        let orig_x0 = qty_x0 - 96 - (extra_w * 25) / 100;
+        let orig_x1 = qty_x0 - 4;
+        let name_x1 = orig_x0 - 6;
+
+        let table_visible = (((tc.3 - 10 - 398) / 26).max(TABLE_VISIBLE as i32)) as usize;
+        let guide_visible = (((tc.3 - 12 - 138) / 58).max(GUIDE_VISIBLE as i32)) as usize;
+
+        Self {
+            cw,
+            ch,
+            rx,
+            extra_w,
+            btn_primary_scan: (rx - 204, 16, rx, 50),
+            lc,
+            rc,
+            tc,
+            btn_reset_day,
+            btn_scan_all,
+            search_rect,
+            name_x1,
+            orig_x0,
+            orig_x1,
+            qty_x0,
+            qty_x1,
+            unit_x0,
+            unit_x1,
+            val_x0,
+            sort_name_rect: (228, 368, name_x1, 392),
+            sort_qty_rect: (qty_x0, 368, qty_x1, 392),
+            sort_val_rect: (val_x0, 368, rx - 16, 392),
+            table_visible,
+            guide_visible,
+        }
+    }
+}
+
+unsafe fn current_layout(hwnd: HWND) -> GuiLayout {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    GuiLayout::from_client((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
+}
+
 const BTN_REFRESH: (i32, i32, i32, i32) = (736, 302, 988, 330); // ID 1 (in Ajustes)
 const BTN_UPDATE: (i32, i32, i32, i32) = (736, 338, 988, 366); // ID 2 (in Ajustes)
 const BTN_OPEN_TRADE: (i32, i32, i32, i32) = (736, 374, 988, 402); // ID 94 (in Ajustes)
-
-// Stash view interactive rects
-const BTN_RESET_DAY: (i32, i32, i32, i32) = (758, 294, 828, 326); // ID 31
-const BTN_SCAN_ALL: (i32, i32, i32, i32) = (836, 294, 992, 326); // ID 30
-const SEARCH_RECT: (i32, i32, i32, i32) = (228, 294, 512, 326); // ID 42
-const SORT_NAME_RECT: (i32, i32, i32, i32) = (228, 368, 474, 392); // ID 50
-const SORT_QTY_RECT: (i32, i32, i32, i32) = (576, 368, 636, 392); // ID 51
-const SORT_VAL_RECT: (i32, i32, i32, i32) = (734, 368, 992, 392); // ID 52
 
 // Settings view interactive rects
 const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
@@ -388,7 +466,7 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
         };
         RegisterClassExW(&wc);
 
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let style = WS_OVERLAPPEDWINDOW;
         let title = format!("ExileOracle v{}", crate::updater::CURRENT_VERSION);
         let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
 
@@ -426,35 +504,35 @@ fn in_rect(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
     x >= r.0 && x <= r.2 && y >= r.1 && y <= r.3
 }
 
-fn hit_test(x: i32, y: i32) -> Option<usize> {
+fn hit_test(x: i32, y: i32, lay: &GuiLayout) -> Option<usize> {
     for &(id, _, _, r) in NAV_ITEMS {
         if in_rect(x, y, r) {
             return Some(id);
         }
     }
-    if in_rect(x, y, BTN_PRIMARY_SCAN) {
+    if in_rect(x, y, lay.btn_primary_scan) {
         return Some(0);
     }
 
     let view = *ACTIVE_VIEW.lock().unwrap();
     match view {
         ActiveView::Stash => {
-            if in_rect(x, y, BTN_SCAN_ALL) {
+            if in_rect(x, y, lay.btn_scan_all) {
                 return Some(30);
             }
-            if in_rect(x, y, BTN_RESET_DAY) {
+            if in_rect(x, y, lay.btn_reset_day) {
                 return Some(31);
             }
-            if in_rect(x, y, SEARCH_RECT) {
+            if in_rect(x, y, lay.search_rect) {
                 return Some(42);
             }
-            if in_rect(x, y, SORT_NAME_RECT) {
+            if in_rect(x, y, lay.sort_name_rect) {
                 return Some(50);
             }
-            if in_rect(x, y, SORT_QTY_RECT) {
+            if in_rect(x, y, lay.sort_qty_rect) {
                 return Some(51);
             }
-            if in_rect(x, y, SORT_VAL_RECT) {
+            if in_rect(x, y, lay.sort_val_rect) {
                 return Some(52);
             }
             if let Ok(chips) = TAB_CHIPS.lock() {
@@ -764,7 +842,8 @@ unsafe extern "system" fn gui_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            let new_hover = hit_test(x, y);
+            let lay = current_layout(hwnd);
+            let new_hover = hit_test(x, y, &lay);
             let mut changed = {
                 let mut h = HOVER_ID.lock().unwrap();
                 let c = *h != new_hover;
@@ -772,9 +851,9 @@ unsafe extern "system" fn gui_wnd_proc(
                 c
             };
             let new_chart_idx = if *ACTIVE_VIEW.lock().unwrap() == ActiveView::Stash {
-                let chart_x = SIDEBAR_W + 24 + 48;
-                let chart_y = 78 + 52;
-                let chart_w = (690 - 18 - chart_x).max(60);
+                let chart_x = lay.lc.0 + 48;
+                let chart_y = lay.lc.1 + 52;
+                let chart_w = (lay.lc.2 - 18 - chart_x).max(60);
                 let chart_h = 98;
                 if x >= chart_x - 6 && x <= chart_x + chart_w + 6 && y >= chart_y - 6 && y <= chart_y + chart_h + 6 {
                     let n = GUI_SHARED
@@ -808,7 +887,8 @@ unsafe extern "system" fn gui_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some(id) = hit_test(x, y) {
+            let lay = current_layout(hwnd);
+            if let Some(id) = hit_test(x, y, &lay) {
                 if let Ok(guard) = GUI_SHARED.lock() {
                     if let Some(shared) = guard.as_ref() {
                         match id {
@@ -1163,11 +1243,12 @@ unsafe extern "system" fn gui_wnd_proc(
         WM_MOUSEWHEEL => {
             let view = *ACTIVE_VIEW.lock().unwrap();
             let delta = ((wparam.0 >> 16) as u16) as i16;
+            let lay = current_layout(hwnd);
             match view {
                 ActiveView::Rumours => {
                     let max_s = crate::rumours::EXPEDITION_RUMOURS
                         .len()
-                        .saturating_sub(GUIDE_VISIBLE);
+                        .saturating_sub(lay.guide_visible);
                     let mut sc = LIST_SCROLL.lock().unwrap();
                     *sc = if delta < 0 {
                         (*sc + 2).min(max_s)
@@ -1179,7 +1260,7 @@ unsafe extern "system" fn gui_wnd_proc(
                 ActiveView::Temple => {
                     let max_s = crate::temple_guide::TEMPLE_GUIDE
                         .len()
-                        .saturating_sub(GUIDE_VISIBLE);
+                        .saturating_sub(lay.guide_visible);
                     let mut sc = LIST_SCROLL.lock().unwrap();
                     *sc = if delta < 0 {
                         (*sc + 2).min(max_s)
@@ -1199,6 +1280,16 @@ unsafe extern "system" fn gui_wnd_proc(
                 }
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = WIN_W;
+            mmi.ptMinTrackSize.y = WIN_H;
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -1285,6 +1376,7 @@ unsafe fn paint_gui(hwnd: HWND) {
     let _ = GetClientRect(hwnd, &mut client);
     let cw = (client.right - client.left).max(1);
     let ch = (client.bottom - client.top).max(1);
+    let lay = GuiLayout::from_client(cw, ch);
 
     let hdc = CreateCompatibleDC(hdc_screen);
     let hbm = CreateCompatibleBitmap(hdc_screen, cw, ch);
@@ -1491,16 +1583,23 @@ unsafe fn paint_gui(hwnd: HWND) {
     SelectObject(hdc, font_bold);
     draw_round_box(
         hdc,
-        BTN_PRIMARY_SCAN.0,
-        BTN_PRIMARY_SCAN.1,
-        BTN_PRIMARY_SCAN.2,
-        BTN_PRIMARY_SCAN.3,
+        lay.btn_primary_scan.0,
+        lay.btn_primary_scan.1,
+        lay.btn_primary_scan.2,
+        lay.btn_primary_scan.3,
         7,
         page_accent_fill,
         if hover == Some(0) { C_TEXT } else { page_accent },
     );
     SetTextColor(hdc, rgb(C_TEXT));
-    draw_text_centered(hdc, &scan_lbl, BTN_PRIMARY_SCAN.0 + 4, BTN_PRIMARY_SCAN.1, BTN_PRIMARY_SCAN.2 - 4, BTN_PRIMARY_SCAN.3);
+    draw_text_centered(
+        hdc,
+        &scan_lbl,
+        lay.btn_primary_scan.0 + 4,
+        lay.btn_primary_scan.1,
+        lay.btn_primary_scan.2 - 4,
+        lay.btn_primary_scan.3,
+    );
 
     draw_hline(hdc, SIDEBAR_W + 1, cw, 64, C_BORDER_SUBTLE, 1);
 
@@ -1510,7 +1609,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             ActiveView::Stash => {
                 // === TOP ANALYTICS ROW ===
                 // Left Card: Value over time (Area-Line chart)
-                let lc = (SIDEBAR_W + 24, 78, 690, 250);
+                let lc = lay.lc;
                 draw_round_box(hdc, lc.0, lc.1, lc.2, lc.3, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
@@ -1686,7 +1785,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 }
 
                 // Right Card: Category Donut breakdown
-                let rc = (704, 78, 1008, 250);
+                let rc = lay.rc;
                 draw_round_box(hdc, rc.0, rc.1, rc.2, rc.3, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_TEXT));
@@ -1742,7 +1841,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 }
 
                 // === BOTTOM TABLE CARD ===
-                let tc = (SIDEBAR_W + 24, 262, 1008, ch - 34);
+                let tc = lay.tc;
                 draw_round_box(hdc, tc.0, tc.1, tc.2, tc.3, 9, C_CARD, C_BORDER_SUBTLE);
 
                 SelectObject(hdc, font_h2);
@@ -1772,10 +1871,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let is_ed = *EDITING_FIELD.lock().unwrap() == Some(2);
                 draw_round_box(
                     hdc,
-                    SEARCH_RECT.0,
-                    SEARCH_RECT.1,
-                    SEARCH_RECT.2,
-                    SEARCH_RECT.3,
+                    lay.search_rect.0,
+                    lay.search_rect.1,
+                    lay.search_rect.2,
+                    lay.search_rect.3,
                     6,
                     C_INPUT,
                     if is_ed { C_JADE } else { C_BORDER },
@@ -1785,9 +1884,9 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let sbr = CreateSolidBrush(rgb(C_INPUT));
                 let osp = SelectObject(hdc, spen);
                 let osb = SelectObject(hdc, sbr);
-                let _ = Ellipse(hdc, SEARCH_RECT.0 + 10, SEARCH_RECT.1 + 10, SEARCH_RECT.0 + 21, SEARCH_RECT.1 + 21);
-                let _ = MoveToEx(hdc, SEARCH_RECT.0 + 19, SEARCH_RECT.1 + 20, None);
-                let _ = LineTo(hdc, SEARCH_RECT.0 + 24, SEARCH_RECT.1 + 25);
+                let _ = Ellipse(hdc, lay.search_rect.0 + 10, lay.search_rect.1 + 10, lay.search_rect.0 + 21, lay.search_rect.1 + 21);
+                let _ = MoveToEx(hdc, lay.search_rect.0 + 19, lay.search_rect.1 + 20, None);
+                let _ = LineTo(hdc, lay.search_rect.0 + 24, lay.search_rect.1 + 25);
                 SelectObject(hdc, osb);
                 SelectObject(hdc, osp);
                 let _ = DeleteObject(sbr);
@@ -1802,16 +1901,16 @@ unsafe fn paint_gui(hwnd: HWND) {
                     q.clone()
                 };
                 SetTextColor(hdc, rgb(if q.is_empty() && !is_ed { C_TEXT_FAINT } else { C_TEXT }));
-                draw_text_line(hdc, &s_disp, SEARCH_RECT.0 + 30, SEARCH_RECT.1, SEARCH_RECT.2 - 10, SEARCH_RECT.3);
+                draw_text_line(hdc, &s_disp, lay.search_rect.0 + 30, lay.search_rect.1, lay.search_rect.2 - 10, lay.search_rect.3);
 
                 // Subtle "Reset hoy" button next to "Valorar todo (públicas)"
                 let is_hov_rst = hover == Some(31);
                 draw_round_box(
                     hdc,
-                    BTN_RESET_DAY.0,
-                    BTN_RESET_DAY.1,
-                    BTN_RESET_DAY.2,
-                    BTN_RESET_DAY.3,
+                    lay.btn_reset_day.0,
+                    lay.btn_reset_day.1,
+                    lay.btn_reset_day.2,
+                    lay.btn_reset_day.3,
                     6,
                     if is_hov_rst { C_ROW_HOV } else { C_INPUT },
                     if is_hov_rst { C_GOLD } else { C_BORDER_SUBTLE },
@@ -1821,20 +1920,20 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_centered(
                     hdc,
                     crate::i18n::tr("Reset hoy"),
-                    BTN_RESET_DAY.0 + 2,
-                    BTN_RESET_DAY.1,
-                    BTN_RESET_DAY.2 - 2,
-                    BTN_RESET_DAY.3,
+                    lay.btn_reset_day.0 + 2,
+                    lay.btn_reset_day.1,
+                    lay.btn_reset_day.2 - 2,
+                    lay.btn_reset_day.3,
                 );
 
                 // "Valorar Todo" action button inside snapshot card
                 let is_hov_all = hover == Some(30);
                 draw_round_box(
                     hdc,
-                    BTN_SCAN_ALL.0,
-                    BTN_SCAN_ALL.1,
-                    BTN_SCAN_ALL.2,
-                    BTN_SCAN_ALL.3,
+                    lay.btn_scan_all.0,
+                    lay.btn_scan_all.1,
+                    lay.btn_scan_all.2,
+                    lay.btn_scan_all.3,
                     6,
                     if is_hov_all { C_GOLD_FILL } else { C_INPUT },
                     if is_hov_all { C_GOLD_BRIGHT } else { C_GOLD },
@@ -1844,10 +1943,10 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_centered(
                     hdc,
                     crate::i18n::tr("Valorar Todo"),
-                    BTN_SCAN_ALL.0 + 4,
-                    BTN_SCAN_ALL.1,
-                    BTN_SCAN_ALL.2 - 4,
-                    BTN_SCAN_ALL.3,
+                    lay.btn_scan_all.0 + 4,
+                    lay.btn_scan_all.1,
+                    lay.btn_scan_all.2 - 4,
+                    lay.btn_scan_all.3,
                 );
 
                 // Filter & sort items from structured `last_stash` (by tab chip + live search)
@@ -1872,7 +1971,8 @@ unsafe fn paint_gui(hwnd: HWND) {
                         defs.push((tname.clone(), format!("{tname} ({tdiv:.1}d)")));
                     }
                     for (ci, (key, lbl)) in defs.into_iter().enumerate() {
-                        let cw_chip = (lbl.chars().count() as i32 * 6 + 20).clamp(58, 138);
+                        let max_chip_w = (138 + lay.extra_w / 6).min(220);
+                        let cw_chip = (lbl.chars().count() as i32 * 6 + 20).clamp(58, max_chip_w);
                         if cx + cw_chip > tc.2 - 14 {
                             break;
                         }
@@ -1934,22 +2034,22 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_right(
                     hdc,
                     &cap_meta,
-                    524,
-                    SEARCH_RECT.1,
-                    BTN_RESET_DAY.0 - 12,
-                    SEARCH_RECT.3,
+                    lay.search_rect.2 + 12,
+                    lay.search_rect.1,
+                    lay.btn_reset_day.0 - 12,
+                    lay.search_rect.3,
                 );
 
                 // Column headers
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::NameAsc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_line(hdc, crate::i18n::tr("Objeto"), SORT_NAME_RECT.0 + 10, 368, 474, 392);
+                draw_text_line(hdc, crate::i18n::tr("Objeto"), lay.sort_name_rect.0 + 10, 368, lay.name_x1, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, crate::i18n::tr("Origen"), 480, 368, 572, 392);
+                draw_text_line(hdc, crate::i18n::tr("Origen"), lay.orig_x0, 368, lay.orig_x1, 392);
                 SetTextColor(hdc, rgb(if sort_col == SortCol::QtyDesc { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
-                draw_text_right(hdc, crate::i18n::tr("Cant."), SORT_QTY_RECT.0, 368, SORT_QTY_RECT.2, 392);
+                draw_text_right(hdc, crate::i18n::tr("Cant."), lay.sort_qty_rect.0, 368, lay.sort_qty_rect.2, 392);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, crate::i18n::tr("Unitario"), 642, 368, 724, 392);
+                draw_text_right(hdc, crate::i18n::tr("Unitario"), lay.unit_x0, 368, lay.unit_x1, 392);
                 SetTextColor(
                     hdc,
                     rgb(if matches!(sort_col, SortCol::ValueDesc | SortCol::ValueAsc) {
@@ -1963,14 +2063,14 @@ unsafe fn paint_gui(hwnd: HWND) {
                 } else {
                     crate::i18n::tr("Valor total ▼")
                 };
-                draw_text_right(hdc, val_hdr, SORT_VAL_RECT.0, 368, tc.2 - 26, 392);
+                draw_text_right(hdc, val_hdr, lay.sort_val_rect.0, 368, tc.2 - 26, 392);
                 draw_hline(hdc, tc.0 + 12, tc.2 - 14, 394, C_BORDER_SUBTLE, 1);
 
                 // Rows
-                let max_s = rows.len().saturating_sub(TABLE_VISIBLE);
+                let max_s = rows.len().saturating_sub(lay.table_visible);
                 let scroll = (*MAIN_SCROLL.lock().unwrap()).min(max_s);
                 *MAIN_SCROLL.lock().unwrap() = scroll;
-                let end = (scroll + TABLE_VISIBLE).min(rows.len());
+                let end = (scroll + lay.table_visible).min(rows.len());
 
                 let mut ry = 398;
                 for (i, item) in rows[scroll..end].iter().enumerate() {
@@ -1991,26 +2091,26 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(if item.has_price { C_TEXT } else { C_TEXT_MUTED }));
-                    draw_text_line(hdc, &item.name, tc.0 + 34, ry, 474, ry + 26);
+                    draw_text_line(hdc, &item.name, tc.0 + 34, ry, lay.name_x1, ry + 26);
 
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, &item.stash_name, 480, ry, 572, ry + 26);
+                    draw_text_line(hdc, &item.stash_name, lay.orig_x0, ry, lay.orig_x1, ry + 26);
 
                     SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                    draw_text_right(hdc, &format!("{}", item.stack_size), 576, ry, 636, ry + 26);
+                    draw_text_right(hdc, &format!("{}", item.stack_size), lay.qty_x0, ry, lay.qty_x1, ry + 26);
 
                     if item.has_price {
                         let unit_ex = item.total_ex / item.stack_size.max(1) as f64;
                         SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                        draw_text_right(hdc, &format!("{unit_ex:.1} ex"), 642, ry, 724, ry + 26);
+                        draw_text_right(hdc, &format!("{unit_ex:.1} ex"), lay.unit_x0, ry, lay.unit_x1, ry + 26);
 
                         SelectObject(hdc, font_bold);
                         SetTextColor(hdc, rgb(if item.total_div >= 0.5 { C_GOLD_BRIGHT } else { C_JADE_BRIGHT }));
                         draw_text_right(
                             hdc,
                             &format_div_ex_cha(item.total_div, item.total_ex, item.total_cha),
-                            734,
+                            lay.val_x0,
                             ry,
                             tc.2 - 26,
                             ry + 26,
@@ -2018,7 +2118,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     } else {
                         SetTextColor(hdc, rgb(C_TEXT_FAINT));
                         let tag = if item.rarity.eq_ignore_ascii_case("rare") { "Raro" } else { "Sin precio" };
-                        draw_text_right(hdc, tag, 734, ry, tc.2 - 26, ry + 26);
+                        draw_text_right(hdc, tag, lay.val_x0, ry, tc.2 - 26, ry + 26);
                     }
                     ry += 26;
                 }
@@ -2034,7 +2134,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     draw_text_centered(hdc, msg, tc.0 + 20, 420, tc.2 - 20, 500);
                 }
 
-                draw_scrollbar(hdc, tc.2 - 16, 400, tc.3 - 10, rows.len(), TABLE_VISIBLE, scroll, C_JADE);
+                draw_scrollbar(hdc, tc.2 - 16, 400, tc.3 - 10, rows.len(), lay.table_visible, scroll, C_JADE);
             }
             ActiveView::Home => {
                 // Overview dashboard: 3 KPI cards + Recent activity
@@ -2052,7 +2152,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     (crate::i18n::tr("Catálogo poe.ninja"), crate::i18n::format_items_count(st.stash_item_count), C_GOLD_BRIGHT),
                     (crate::i18n::tr("Runeshape OCR"), crate::i18n::format_items_count(st.item_count), C_CYAN_BRIGHT),
                 ];
-                let kw = 252;
+                let kw = ((lay.rx - (SIDEBAR_W + 24) - 36) / 3).max(252);
                 for (i, (label, val, col)) in kpis.iter().enumerate() {
                     let x0 = SIDEBAR_W + 24 + (i as i32) * (kw + 18);
                     draw_round_box(hdc, x0, 82, x0 + kw, 174, 9, C_CARD, C_BORDER_SUBTLE);
@@ -2066,23 +2166,23 @@ unsafe fn paint_gui(hwnd: HWND) {
                 }
 
                 // League & Rates Card
-                draw_round_box(hdc, SIDEBAR_W + 24, 190, 1008, 250, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 190, lay.rx, 250, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_bold);
                 SetTextColor(hdc, rgb(C_TEXT));
                 draw_text_line(hdc, &crate::i18n::format_active_league(&st.league), SIDEBAR_W + 42, 202, 700, 224);
                 SelectObject(hdc, font_body);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_right(hdc, &st.rates_text, 700, 202, 990, 224);
+                draw_text_right(hdc, &st.rates_text, 700, 202, lay.rx - 18, 224);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_line(hdc, &crate::i18n::format_last_updated(&st.last_updated), SIDEBAR_W + 42, 224, 990, 242);
+                draw_text_line(hdc, &crate::i18n::format_last_updated(&st.last_updated), SIDEBAR_W + 42, 224, lay.rx - 18, 242);
 
                 // Activity log
-                draw_round_box(hdc, SIDEBAR_W + 24, 266, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 266, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Actividad reciente"), SIDEBAR_W + 40, 280, 990, 304);
-                draw_hline(hdc, SIDEBAR_W + 40, 992, 308, C_BORDER_SUBTLE, 1);
+                draw_text_line(hdc, crate::i18n::tr("Actividad reciente"), SIDEBAR_W + 40, 280, lay.rx - 18, 304);
+                draw_hline(hdc, SIDEBAR_W + 40, lay.rx - 16, 308, C_BORDER_SUBTLE, 1);
                 SelectObject(hdc, font_body);
                 let mut ly = 320;
                 for log in st.logs.iter().rev() {
@@ -2090,21 +2190,21 @@ unsafe fn paint_gui(hwnd: HWND) {
                         break;
                     }
                     SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                    draw_text_line(hdc, log, SIDEBAR_W + 40, ly, 990, ly + 20);
+                    draw_text_line(hdc, log, SIDEBAR_W + 40, ly, lay.rx - 18, ly + 20);
                     ly += 22;
                 }
             }
             ActiveView::Runes => {
-                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Último escaneo · Runeshape Combinations"), SIDEBAR_W + 42, 96, 990, 120);
-                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+                draw_text_line(hdc, crate::i18n::tr("Último escaneo · Runeshape Combinations"), SIDEBAR_W + 42, 96, lay.rx - 18, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, lay.rx - 18, 124, C_BORDER_SUBTLE, 1);
                 let mut y = 138;
                 if st.last_rows.is_empty() {
                     SelectObject(hdc, font_body);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, crate::i18n::tr("Abre Runeshape Combinations en PoE 2 y pulsa F7."), SIDEBAR_W + 42, y, 990, y + 24);
+                    draw_text_line(hdc, crate::i18n::tr("Abre Runeshape Combinations en PoE 2 y pulsa F7."), SIDEBAR_W + 42, y, lay.rx - 18, y + 24);
                 } else {
                     for line in st.last_rows.iter().take(16) {
                         let is_best = line.contains("[BEST]");
@@ -2115,29 +2215,29 @@ unsafe fn paint_gui(hwnd: HWND) {
                             draw_text_centered(hdc, "BEST", SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22);
                             SelectObject(hdc, font_bold);
                             SetTextColor(hdc, rgb(C_TEXT));
-                            draw_text_line(hdc, &line.replace("[BEST]", "").trim().to_string(), SIDEBAR_W + 98, y, 990, y + 24);
+                            draw_text_line(hdc, &line.replace("[BEST]", "").trim().to_string(), SIDEBAR_W + 98, y, lay.rx - 18, y + 24);
                         } else {
                             SelectObject(hdc, font_body);
                             SetTextColor(hdc, rgb(C_TEXT_SOFT));
-                            draw_text_line(hdc, line, SIDEBAR_W + 42, y, 990, y + 24);
+                            draw_text_line(hdc, line, SIDEBAR_W + 42, y, lay.rx - 18, y + 24);
                         }
                         y += 28;
                     }
                 }
             }
             ActiveView::Temple => {
-                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 let list = crate::temple_guide::TEMPLE_GUIDE;
                 let total = list.len();
-                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(GUIDE_VISIBLE));
-                let end = (scroll + GUIDE_VISIBLE).min(total);
+                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(lay.guide_visible));
+                let end = (scroll + lay.guide_visible).min(total);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Guía del Templo Vaal (Alva / Atziri / Sinergias)"), SIDEBAR_W + 42, 96, 760, 120);
+                draw_text_line(hdc, crate::i18n::tr("Guía del Templo Vaal (Alva / Atziri / Sinergias)"), SIDEBAR_W + 42, 96, lay.rx - 248, 120);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), 760, 96, 982, 120);
-                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), lay.rx - 248, 96, lay.rx - 26, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, lay.rx - 18, 124, C_BORDER_SUBTLE, 1);
 
                 let mut y = 138;
                 for item in &list[scroll..end] {
@@ -2153,27 +2253,27 @@ unsafe fn paint_gui(hwnd: HWND) {
 
                     SelectObject(hdc, font_bold);
                     SetTextColor(hdc, rgb(C_TEXT));
-                    draw_text_line(hdc, item.title, SIDEBAR_W + 114, y, 976, y + 22);
+                    draw_text_line(hdc, item.title, SIDEBAR_W + 114, y, lay.rx - 32, y + 22);
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, item.detail, SIDEBAR_W + 114, y + 22, 976, y + 42);
+                    draw_text_line(hdc, item.detail, SIDEBAR_W + 114, y + 22, lay.rx - 32, y + 42);
                     y += 58;
                 }
-                draw_scrollbar(hdc, 990, 138, ch - 46, total, GUIDE_VISIBLE, scroll, C_CYAN);
+                draw_scrollbar(hdc, lay.rx - 18, 138, ch - 46, total, lay.guide_visible, scroll, C_CYAN);
             }
             ActiveView::Rumours => {
-                draw_round_box(hdc, SIDEBAR_W + 24, 82, 1008, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
                 let list = crate::rumours::EXPEDITION_RUMOURS;
                 let total = list.len();
-                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(GUIDE_VISIBLE));
-                let end = (scroll + GUIDE_VISIBLE).min(total);
+                let scroll = (*LIST_SCROLL.lock().unwrap()).min(total.saturating_sub(lay.guide_visible));
+                let end = (scroll + lay.guide_visible).min(total);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
-                draw_text_line(hdc, crate::i18n::tr("Rumores Expedition 1.0 (mejor a peor)"), SIDEBAR_W + 42, 96, 760, 120);
+                draw_text_line(hdc, crate::i18n::tr("Rumores Expedition 1.0 (mejor a peor)"), SIDEBAR_W + 42, 96, lay.rx - 248, 120);
                 SelectObject(hdc, font_small);
                 SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), 760, 96, 982, 120);
-                draw_hline(hdc, SIDEBAR_W + 42, 990, 124, C_BORDER_SUBTLE, 1);
+                draw_text_right(hdc, &crate::i18n::format_scroll_range(scroll + 1, end, total), lay.rx - 248, 96, lay.rx - 26, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, lay.rx - 18, 124, C_BORDER_SUBTLE, 1);
 
                 let mut y = 138;
                 for item in &list[scroll..end] {
@@ -2189,13 +2289,13 @@ unsafe fn paint_gui(hwnd: HWND) {
                     draw_text_centered(hdc, item.tier, SIDEBAR_W + 44, y + 4, SIDEBAR_W + 78, y + 26);
 
                     SetTextColor(hdc, rgb(C_TEXT));
-                    draw_text_line(hdc, &format!("\"{}\"  —  {}", item.rumour, item.zone), SIDEBAR_W + 92, y, 976, y + 22);
+                    draw_text_line(hdc, &format!("\"{}\"  —  {}", item.rumour, item.zone), SIDEBAR_W + 92, y, lay.rx - 32, y + 22);
                     SelectObject(hdc, font_small);
                     SetTextColor(hdc, rgb(C_TEXT_MUTED));
-                    draw_text_line(hdc, item.summary, SIDEBAR_W + 92, y + 22, 976, y + 42);
+                    draw_text_line(hdc, item.summary, SIDEBAR_W + 92, y + 22, lay.rx - 32, y + 42);
                     y += 58;
                 }
-                draw_scrollbar(hdc, 990, 138, ch - 46, total, GUIDE_VISIBLE, scroll, C_GOLD);
+                draw_scrollbar(hdc, lay.rx - 18, 138, ch - 46, total, lay.guide_visible, scroll, C_GOLD);
             }
             ActiveView::Settings => {
                 let (account_val, tab_val, poesessid_val) = GUI_SHARED
@@ -2207,7 +2307,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 let capturing_slot = *CAPTURING_SLOT.lock().unwrap();
 
                 // Hotkeys card
-                draw_round_box(hdc, SIDEBAR_W + 24, 72, 1008, 260, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 72, lay.rx, 260, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
                 draw_text_line(hdc, crate::i18n::tr("Atajos de teclado o mando (Ctrl+D siempre activo en cualquier pestaña)"), SIDEBAR_W + 44, 80, 980, 100);
@@ -2255,7 +2355,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_centered(hdc, crate::i18n::tr("Reset teclas"), rl + 4, rt, rr - 4, rb);
 
                 // Account, excluded tabs & POESESSID card
-                draw_round_box(hdc, SIDEBAR_W + 24, 268, 1008, 438, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 268, lay.rx, 438, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_JADE_BRIGHT));
                 draw_text_line(hdc, crate::i18n::tr("Cuenta y pestañas excluidas (Trade 2)"), SIDEBAR_W + 44, 276, 720, 296);
@@ -2333,7 +2433,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 draw_text_line(hdc, crate::i18n::tr("Separa por coma las pestañas que 'Valorar todo' ignorará (por defecto: únicos). Se guarda en config.json."), SIDEBAR_W + 44, 410, 980, 430);
 
                 // Theme & Typography card
-                draw_round_box(hdc, SIDEBAR_W + 24, 446, 1008, 608, 9, C_CARD, C_BORDER_SUBTLE);
+                draw_round_box(hdc, SIDEBAR_W + 24, 446, lay.rx, 608, 9, C_CARD, C_BORDER_SUBTLE);
                 SelectObject(hdc, font_h2);
                 SetTextColor(hdc, rgb(C_CYAN_BRIGHT));
                 draw_text_line(hdc, crate::i18n::tr("Tema visual, divisas y tipografía"), SIDEBAR_W + 44, 454, 980, 474);

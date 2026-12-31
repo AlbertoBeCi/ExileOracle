@@ -1,6 +1,6 @@
 [package]
 name = "runepolle"
-version = "1.4.12"
+version = "1.4.13"
 edition = "2021"
 description = "ExileOracle — Path of Exile 2 Market, Stash & Endgame Companion"
 
