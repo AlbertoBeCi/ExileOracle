@@ -595,11 +595,11 @@ pub fn strip_roll_ranges(raw: &str) -> String {
             if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ')') {
                 let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
                 let inner_trim = inner.trim();
-                let is_range = !inner_trim.is_empty()
-                    && inner_trim.chars().any(|c| c.is_ascii_digit())
-                    && inner_trim.chars().all(|c| {
-                        c.is_ascii_digit() || matches!(c, '-' | '.' | '+' | '%' | ' ' | '–')
-                    });
+                let is_range = inner_trim.is_empty()
+                    || (inner_trim.chars().any(|c| c.is_ascii_digit())
+                        && inner_trim.chars().all(|c| {
+                            c.is_ascii_digit() || matches!(c, '-' | '.' | '+' | '%' | ' ' | '–')
+                        }));
                 if is_range {
                     i += rel_end + 2;
                     continue;
@@ -4223,5 +4223,52 @@ Corrupted";
             .pointer("/query/filters/map_filters/filters/map_tier/min")
             .and_then(|v| v.as_f64());
         assert_eq!(tier, Some(16.0));
+    }
+
+    #[test]
+    fn test_from_nothing_diamond_empty_parens_and_option_stat_id() {
+        let clip = "\
+Item Class: Jewels
+Rarity: Unique
+From Nothing
+Diamond
+--------
+Item Level: 81
+--------
+{ Corruption Enhancement }
+Limited to: 1
+Radius: Small
+--------
+{ Explicit Modifier }
+Passives in Radius of Bulwark() can be Allocated
+without being connected to your tree — Unscalable Value
+--------
+Corrupted";
+
+        let mut item = parse_poe2_clipboard(clip).expect("parsed From Nothing");
+        let mut by_group_template = HashMap::new();
+        by_group_template.insert(
+            "explicit|passives in radius of bulwark can be allocated".to_string(),
+            "explicit.stat_2422708892|56605".to_string(),
+        );
+        let mut no_value_stats = std::collections::HashSet::new();
+        no_value_stats.insert("explicit.stat_2422708892|56605".to_string());
+        let sdb = Trade2StatsDb {
+            by_group_template,
+            no_value_stats,
+        };
+        sdb.bind_item_mods(&mut item);
+
+        let bulwark = item
+            .mods
+            .iter()
+            .find(|m| m.stat_id.as_deref() == Some("explicit.stat_2422708892|56605"))
+            .expect("Bulwark option mod should bind");
+        assert!(bulwark.enabled);
+        assert!(bulwark.min_filter.is_none());
+
+        let payload = build_item_search_payload(&item, SearchOptions::default());
+        let s = serde_json::to_string(&payload).unwrap();
+        assert!(s.contains(r#"{"id":"explicit.stat_2422708892|56605"}"#));
     }
 }
