@@ -245,6 +245,7 @@ fn main() {
     let force_refresh_flag = Arc::new(AtomicBool::new(false));
     let check_update_flag = Arc::new(AtomicBool::new(false));
     let price_check_flag = Arc::new(AtomicBool::new(false));
+    let hideout_flag = Arc::new(AtomicBool::new(false));
 
     let (init_league, init_age, init_updated_short, init_updated_full, init_count, init_rates) = {
         let g = shared_db.read().unwrap();
@@ -323,8 +324,20 @@ fn main() {
         refresh: cfg.hotkey_refresh.clone(),
         update: cfg.hotkey_update.clone(),
         price_check: cfg.hotkey_price_check.clone(),
+        hideout: cfg.hotkey_hideout.clone(),
     }));
     let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
+
+    // Independent instant /hideout macro worker
+    {
+        let ho_flag = Arc::clone(&hideout_flag);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(15));
+            if ho_flag.swap(false, Ordering::Relaxed) {
+                send_hideout_command();
+            }
+        });
+    }
 
     // Independent global Ctrl+D Price Check worker (always available regardless of active tab/mode)
     {
@@ -540,6 +553,7 @@ fn main() {
         let force_refresh = Arc::clone(&force_refresh_flag);
         let check_update = Arc::clone(&check_update_flag);
         let force_price_check = Arc::clone(&price_check_flag);
+        let force_hideout = Arc::clone(&hideout_flag);
         let hotkeys_ref = Arc::clone(&hotkeys);
         let cfg_ref = Arc::clone(&shared_cfg);
         let debug_ocr = cfg.debug_ocr;
@@ -643,6 +657,7 @@ fn main() {
                         check_binding(&hk.scan, &force_scan);
                         check_binding(&hk.refresh, &force_refresh);
                         check_binding(&hk.update, &check_update);
+                        check_binding(&hk.hideout, &force_hideout);
                         check_binding(&hk.price_check, &force_price_check);
                     }
                 }
@@ -1346,6 +1361,7 @@ fn main() {
         force_refresh_flag: Arc::clone(&force_refresh_flag),
         check_update_flag: Arc::clone(&check_update_flag),
         price_check_flag: Arc::clone(&price_check_flag),
+        hideout_flag: Arc::clone(&hideout_flag),
         hotkeys: Arc::clone(&hotkeys),
         offset_x: cfg.overlay_offset_x,
     };
@@ -1363,5 +1379,85 @@ fn main() {
     if let Err(e) = overlay::run_app_loop(shared, gui_shared, &cfg) {
         eprintln!("Error en UI/overlay: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Instantly opens PoE 2 chat, types `/hideout` (layout-independent via Unicode), and presses Enter.
+fn send_hideout_command() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+
+    unsafe {
+        if !capture::is_poe2_foreground() {
+            let poe_hwnd = FindWindowW(PCWSTR::null(), w!("Path of Exile 2"))
+                .ok()
+                .filter(|h| h.0 as isize != 0)
+                .or_else(|| {
+                    FindWindowW(PCWSTR::null(), w!("Path of Exile"))
+                        .ok()
+                        .filter(|h| h.0 as isize != 0)
+                });
+            let Some(h) = poe_hwnd else {
+                return;
+            };
+            let _ = SetForegroundWindow(h);
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        let mk_vk = |vk: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let mk_uni = |ch: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: ch,
+                    dwFlags: if up {
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_UNICODE
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+
+        // Release any modifier keys from the hotkey and open chat with Enter
+        let open_inputs = [
+            mk_vk(VK_CONTROL.0, true),
+            mk_vk(VK_MENU.0, true),
+            mk_vk(VK_SHIFT.0, true),
+            mk_vk(VK_RETURN.0, false),
+            mk_vk(VK_RETURN.0, true),
+        ];
+        let _ = SendInput(&open_inputs, std::mem::size_of::<INPUT>() as i32);
+        thread::sleep(Duration::from_millis(18));
+
+        // Type `/hideout` using layout-independent Unicode events
+        let mut msg_inputs = Vec::with_capacity(18);
+        for ch in "/hideout".encode_utf16() {
+            msg_inputs.push(mk_uni(ch, false));
+            msg_inputs.push(mk_uni(ch, true));
+        }
+        let _ = SendInput(&msg_inputs, std::mem::size_of::<INPUT>() as i32);
+        thread::sleep(Duration::from_millis(10));
+
+        let submit_inputs = [mk_vk(VK_RETURN.0, false), mk_vk(VK_RETURN.0, true)];
+        let _ = SendInput(&submit_inputs, std::mem::size_of::<INPUT>() as i32);
     }
 }

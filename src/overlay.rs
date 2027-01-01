@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    VK_F10, VK_F7, VK_F9,
+    VK_F10, VK_F5, VK_F7, VK_F9,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
@@ -39,6 +39,7 @@ const HOTKEY_REFRESH_PRICES: i32 = 3;
 const HOTKEY_QUIT: i32 = 4;
 const HOTKEY_CHECK_UPDATE: i32 = 5;
 const HOTKEY_PRICE_CHECK: i32 = 6;
+const HOTKEY_HIDEOUT: i32 = 7;
 
 // Non-black color key so dark text/borders are never punched through
 const COLOR_KEY: u32 = 0x00030201; // BGR: R=1, G=2, B=3
@@ -63,6 +64,7 @@ pub struct HotkeyBindings {
     pub refresh: String,
     pub update: String,
     pub price_check: String,
+    pub hideout: String,
 }
 
 #[derive(Clone)]
@@ -72,6 +74,7 @@ pub struct OverlayShared {
     pub force_refresh_flag: Arc<std::sync::atomic::AtomicBool>,
     pub check_update_flag: Arc<std::sync::atomic::AtomicBool>,
     pub price_check_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub hideout_flag: Arc<std::sync::atomic::AtomicBool>,
     pub hotkeys: Arc<Mutex<HotkeyBindings>>,
     pub offset_x: i32,
 }
@@ -243,6 +246,7 @@ unsafe fn unregister_action_hotkeys(hwnd: HWND) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_REFRESH_PRICES);
     let _ = UnregisterHotKey(hwnd, HOTKEY_CHECK_UPDATE);
     let _ = UnregisterHotKey(hwnd, HOTKEY_PRICE_CHECK);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_HIDEOUT);
 }
 
 unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::GuiState>>) {
@@ -257,6 +261,7 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
                 refresh: "F9".to_string(),
                 update: "F10".to_string(),
                 price_check: "Ctrl+D".to_string(),
+                hideout: "F5".to_string(),
             })
     };
 
@@ -290,6 +295,7 @@ unsafe fn register_action_hotkeys(hwnd: HWND, gui_state: &Arc<Mutex<crate::gui::
     register_one(HOTKEY_REFRESH_PRICES, &bindings.refresh, 0, VK_F9.0 as u32);
     register_one(HOTKEY_CHECK_UPDATE, &bindings.update, 0, VK_F10.0 as u32);
     register_one(HOTKEY_PRICE_CHECK, &bindings.price_check, MOD_CONTROL.0, 0x44);
+    register_one(HOTKEY_HIDEOUT, &bindings.hideout, 0, VK_F5.0 as u32);
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -348,6 +354,11 @@ unsafe extern "system" fn wnd_proc(
                                 .price_check_flag
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                             println!("[Hotkey Ctrl+D] Price Check de objeto bajo el cursor...");
+                        }
+                        HOTKEY_HIDEOUT => {
+                            shared
+                                .hideout_flag
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                         HOTKEY_QUIT => {
                             println!("[Hotkey Ctrl+Shift+Q] Cerrando RunePolle...");

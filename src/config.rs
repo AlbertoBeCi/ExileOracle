@@ -19,6 +19,8 @@ pub struct Config {
     pub hotkey_refresh: String,
     pub hotkey_update: String,
     pub hotkey_price_check: String,
+    #[serde(default = "default_hotkey_hideout")]
+    pub hotkey_hideout: String,
     pub scan_mode: String,
     pub account_name: String,
     #[serde(default)]
@@ -38,6 +40,10 @@ fn default_language() -> String {
     "es".to_string()
 }
 
+fn default_hotkey_hideout() -> String {
+    "F5".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -55,6 +61,7 @@ impl Default for Config {
             hotkey_refresh: "F9".to_string(),
             hotkey_update: "F10".to_string(),
             hotkey_price_check: "Ctrl+D".to_string(),
+            hotkey_hideout: "F5".to_string(),
             scan_mode: "expedition".to_string(),
             account_name: String::new(),
             poesessid: String::new(),

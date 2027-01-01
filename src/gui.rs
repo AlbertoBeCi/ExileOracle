@@ -227,13 +227,14 @@ const BTN_UPDATE: (i32, i32, i32, i32) = (736, 338, 988, 366); // ID 2 (in Ajust
 const BTN_OPEN_TRADE: (i32, i32, i32, i32) = (736, 374, 988, 402); // ID 94 (in Ajustes)
 
 // Settings view interactive rects
-const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 4] = [
-    (612, 112, 804, 140),
-    (612, 148, 804, 176),
-    (612, 184, 804, 212),
-    (612, 220, 804, 248),
-]; // IDs 10..=13
-const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 220, 968, 248); // ID 20
+const HOTKEY_CHANGE_RECTS: [(i32, i32, i32, i32); 5] = [
+    (612, 109, 804, 135),
+    (612, 139, 804, 165),
+    (612, 169, 804, 195),
+    (612, 199, 804, 225),
+    (612, 229, 804, 255),
+]; // IDs 10..=14
+const HOTKEY_RESET_RECT: (i32, i32, i32, i32) = (818, 229, 968, 255); // ID 20
 const FIELD_ACCOUNT_RECT: (i32, i32, i32, i32) = (388, 302, 720, 330); // ID 40
 const FIELD_TAB_RECT: (i32, i32, i32, i32) = (388, 338, 720, 366); // ID 41
 const FIELD_POESESSID_RECT: (i32, i32, i32, i32) = (388, 374, 720, 402); // ID 43
@@ -742,7 +743,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
             0 => hk.scan = key_name.clone(),
             1 => hk.refresh = key_name.clone(),
             2 => hk.update = key_name.clone(),
-            _ => hk.price_check = key_name.clone(),
+            3 => hk.price_check = key_name.clone(),
+            _ => hk.hideout = key_name.clone(),
         }
     }
     {
@@ -751,7 +753,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
             0 => cfg.hotkey_scan = key_name.clone(),
             1 => cfg.hotkey_refresh = key_name.clone(),
             2 => cfg.hotkey_update = key_name.clone(),
-            _ => cfg.hotkey_price_check = key_name.clone(),
+            3 => cfg.hotkey_price_check = key_name.clone(),
+            _ => cfg.hotkey_hideout = key_name.clone(),
         }
         let _ = cfg.save();
     }
@@ -761,7 +764,8 @@ fn apply_new_hotkey(slot: usize, key_name: String) {
         0 => "Escanear / valorar",
         1 => "Precios",
         2 => "Actualizar",
-        _ => "Price Check",
+        3 => "Price Check",
+        _ => "Hideout",
     };
     set_status_and_log(
         &shared.state,
@@ -901,7 +905,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 cancel_capture_if_active();
                                 shared.check_update_flag.store(true, Ordering::Relaxed);
                             }
-                            10..=13 => {
+                            10..=14 => {
                                 cancel_capture_if_active();
                                 *CAPTURING_SLOT.lock().unwrap() = Some(id - 10);
                                 crate::overlay::notify_suspend_hotkeys();
@@ -915,6 +919,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                     hk.refresh = "F9".to_string();
                                     hk.update = "F10".to_string();
                                     hk.price_check = "Ctrl+D".to_string();
+                                    hk.hideout = "F5".to_string();
                                 }
                                 {
                                     let mut cfg = shared.config.lock().unwrap();
@@ -922,13 +927,14 @@ unsafe extern "system" fn gui_wnd_proc(
                                     cfg.hotkey_refresh = "F9".to_string();
                                     cfg.hotkey_update = "F10".to_string();
                                     cfg.hotkey_price_check = "Ctrl+D".to_string();
+                                    cfg.hotkey_hideout = "F5".to_string();
                                     let _ = cfg.save();
                                 }
                                 crate::overlay::notify_reload_hotkeys();
                                 set_status_and_log(
                                     &shared.state,
                                     StatusKind::Ready,
-                                    "Teclas restauradas a F7, F9, F10 y Ctrl+D",
+                                    "Teclas restauradas a F7, F9, F10, Ctrl+D y F5",
                                     Some("Teclas restauradas por defecto".to_string()),
                                 );
                             }
@@ -1485,6 +1491,7 @@ unsafe fn paint_gui(hwnd: HWND) {
             refresh: "F9".to_string(),
             update: "F10".to_string(),
             price_check: "Ctrl+D".to_string(),
+            hideout: "F5".to_string(),
         });
 
     // Draw sidebar navigation items
@@ -2315,6 +2322,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                     (crate::i18n::tr("Actualizar precios (poe.ninja)"), &hk.refresh),
                     (crate::i18n::tr("Buscar actualización (GitHub)"), &hk.update),
                     (crate::i18n::tr("Price Check de objeto (global)"), &hk.price_check),
+                    (crate::i18n::tr("Ir al Hideout (/hideout)"), &hk.hideout),
                 ]
                 .iter()
                 .enumerate()
