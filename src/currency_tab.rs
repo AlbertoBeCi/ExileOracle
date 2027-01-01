@@ -110,8 +110,14 @@ pub fn is_currency_tab_open(bgra: &[u8], width: u32, height: u32, ocr_lines: &[O
     if !has_stash_hdr && !has_highlight_bar {
         return false;
     }
+    let has_currency_hdr = ocr_lines.iter().any(|l| {
+        let lower = l.text.trim().to_lowercase();
+        l.x < (0.52 * hf) as i32
+            && l.y < (0.14 * hf) as i32
+            && lower.contains("currency")
+    });
     // Check the iconic black empty crafting slot in the center of the Currency Tab (x=0.28..0.34, y=0.34..0.44)
-    let dark_ratio = |xa: i32, xb: i32, ya: i32, yb: i32| -> f32 {
+    let well_ratio = |xa: i32, xb: i32, ya: i32, yb: i32, allow_item_tint: bool| -> f32 {
         let mut dark = 0u32;
         let mut total = 0u32;
         let mut y = ya;
@@ -119,7 +125,12 @@ pub fn is_currency_tab_open(bgra: &[u8], width: u32, height: u32, ocr_lines: &[O
             let mut x = xa;
             while x <= xb {
                 let (r, g, b) = px_rgb(bgra, width, height, x, y);
-                if r < 28 && g < 28 && b < 28 {
+                let ok = if allow_item_tint {
+                    r < 68 && g < 78 && b < 125
+                } else {
+                    r < 28 && g < 28 && b < 28
+                };
+                if ok {
                     dark += 1;
                 }
                 total += 1;
@@ -135,17 +146,21 @@ pub fn is_currency_tab_open(bgra: &[u8], width: u32, height: u32, ocr_lines: &[O
     };
     let x0 = (0.280 * hf).round() as i32;
     let x1 = (0.335 * hf).round() as i32;
-    let mid_dark = dark_ratio(x0, x1, (0.340 * hf).round() as i32, (0.440 * hf).round() as i32);
-    if mid_dark < 0.72 {
+    let y0 = (0.340 * hf).round() as i32;
+    let y1 = (0.440 * hf).round() as i32;
+    let mid_dark = well_ratio(x0, x1, y0, y1, false);
+    let mid_well_tinted = well_ratio(x0, x1, y0, y1, true);
+    if mid_dark < 0.72 && !(has_currency_hdr && mid_well_tinted >= 0.60) {
         return false;
     }
     // Distinguish Currency Tab from Essence Tab: Essence has a tall uninterrupted pure-black
     // upper well across y=0.19..0.32, whereas Currency has gold/bronze Mirror/Hinekora frames there.
-    let upper_dark = dark_ratio(
+    let upper_dark = well_ratio(
         (0.285 * hf).round() as i32,
         (0.330 * hf).round() as i32,
         (0.255 * hf).round() as i32,
         (0.315 * hf).round() as i32,
+        false,
     );
     upper_dark < 0.88
 }
