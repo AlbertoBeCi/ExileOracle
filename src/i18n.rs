@@ -110,7 +110,24 @@ pub fn tr(es: &'static str) -> &'static str {
 
         // Primary buttons & actions
         "Valorar Todo" => Some(["Value All", "Avaliar Tudo", "Tout évaluer", "Оценить всё", "一括査定", "全部估值"]),
-        "Reset hoy" => Some(["Reset today", "Resetar hoje", "Réinit. jour", "Сброс дня", "今日リセット", "今日重置"]),
+        "Reset" => Some(["Reset", "Resetar", "Réinit.", "Сброс", "リセット", "重置"]),
+        "Esto borrará todo el progreso" => Some([
+            "This will erase all progress",
+            "Isso apagará todo o progresso",
+            "Cela effacera toute la progression",
+            "Это удалит весь прогресс",
+            "すべての進捗が削除されます",
+            "这将清除所有进度",
+        ]),
+        "Borrar todo" => Some([
+            "Delete all",
+            "Apagar tudo",
+            "Tout effacer",
+            "Удалить всё",
+            "すべて削除",
+            "全部删除",
+        ]),
+        "Cancelar" => Some(["Cancel", "Cancelar", "Annuler", "Отмена", "キャンセル", "取消"]),
         "Buscar objetos..." => Some(["Search items...", "Buscar itens...", "Rechercher...", "Поиск предметов...", "アイテム検索...", "搜索物品..."]),
         "Buscar objetos…" => Some(["Search items…", "Buscar itens…", "Rechercher…", "Поиск предметов…", "アイテム検索…", "搜索物品…"]),
         "Balance diario y caché reiniciados" => Some([

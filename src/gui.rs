@@ -24,12 +24,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, LoadCursorW, LoadIconW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, ShowWindow, DI_NORMAL, HICON,
-    IDC_HAND, MINMAXINFO, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, KillTimer, LoadCursorW, LoadIconW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, ShowWindow, DI_NORMAL,
+    HICON, IDC_HAND, MINMAXINFO, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 pub const WM_APP_UPDATE_GUI: u32 = WM_APP + 10;
@@ -119,6 +119,9 @@ static PENDING_MOD_VK: Mutex<Option<u32>> = Mutex::new(None);
 static EDITING_FIELD: Mutex<Option<usize>> = Mutex::new(None);
 static DRAGGING_FONT_SLIDER: AtomicBool = AtomicBool::new(false);
 static HOVER_CHART_IDX: AtomicIsize = AtomicIsize::new(-1);
+static RESET_CONFIRM_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const RESET_COUNTDOWN_SECS: u64 = 10;
+const TIMER_RESET_MODAL: usize = 1;
 
 pub fn reset_main_scroll() {
     *MAIN_SCROLL.lock().unwrap() = 0;
@@ -141,6 +144,8 @@ const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
 // Top-right primary action button & responsive layout helper
 #[derive(Debug, Clone, Copy)]
 struct GuiLayout {
+    cw: i32,
+    ch: i32,
     rx: i32,
     extra_w: i32,
     btn_primary_scan: (i32, i32, i32, i32),
@@ -190,6 +195,8 @@ impl GuiLayout {
         let guide_visible = (((tc.3 - 12 - 138) / 58).max(GUIDE_VISIBLE as i32)) as usize;
 
         Self {
+            cw,
+            ch,
             rx,
             extra_w,
             btn_primary_scan: (rx - 204, 16, rx, 50),
@@ -213,6 +220,19 @@ impl GuiLayout {
             table_visible,
             guide_visible,
         }
+    }
+}
+
+impl GuiLayout {
+    fn reset_modal_rects(&self) -> ((i32, i32, i32, i32), (i32, i32, i32, i32), (i32, i32, i32, i32)) {
+        let mw = 420;
+        let mh = 180;
+        let x0 = (self.cw - mw) / 2;
+        let y0 = (self.ch - mh) / 2;
+        let modal = (x0, y0, x0 + mw, y0 + mh);
+        let btn_confirm = (x0 + 26, y0 + 118, x0 + 202, y0 + 154);
+        let btn_cancel = (x0 + 218, y0 + 118, x0 + 394, y0 + 154);
+        (modal, btn_confirm, btn_cancel)
     }
 }
 
@@ -503,6 +523,16 @@ fn in_rect(x: i32, y: i32, r: (i32, i32, i32, i32)) -> bool {
 }
 
 fn hit_test(x: i32, y: i32, lay: &GuiLayout) -> Option<usize> {
+    if RESET_CONFIRM_AT.lock().unwrap().is_some() {
+        let (_, btn_confirm, btn_cancel) = lay.reset_modal_rects();
+        if in_rect(x, y, btn_confirm) {
+            return Some(201);
+        }
+        if in_rect(x, y, btn_cancel) {
+            return Some(200);
+        }
+        return None;
+    }
     for &(id, _, _, r) in NAV_ITEMS {
         if in_rect(x, y, r) {
             return Some(id);
@@ -944,16 +974,39 @@ unsafe extern "system" fn gui_wnd_proc(
                             }
                             31 => {
                                 cancel_capture_if_active();
-                                if let Ok(mut gst) = shared.state.lock() {
-                                    gst.daily_balance.clear_today();
-                                    gst.stash_cache.clear_today();
-                                    let _ = crate::stash_history::save_daily_balance(&gst.daily_balance);
-                                    let _ = crate::stash_history::save_stash_cache(&gst.stash_cache);
-                                    gst.status_kind = StatusKind::Ready;
-                                    gst.status_text = crate::i18n::tr("Balance diario y caché reiniciados").to_string();
-                                    gst.push_log(crate::i18n::tr("Balance del día y caché reiniciados").to_string());
-                                }
+                                *RESET_CONFIRM_AT.lock().unwrap() = Some(std::time::Instant::now());
+                                let _ = SetTimer(hwnd, TIMER_RESET_MODAL, 200, None);
                                 let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            200 => {
+                                *RESET_CONFIRM_AT.lock().unwrap() = None;
+                                let _ = KillTimer(hwnd, TIMER_RESET_MODAL);
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            201 => {
+                                let ready = RESET_CONFIRM_AT
+                                    .lock()
+                                    .unwrap()
+                                    .is_some_and(|t| t.elapsed().as_secs() >= RESET_COUNTDOWN_SECS);
+                                if ready {
+                                    *RESET_CONFIRM_AT.lock().unwrap() = None;
+                                    let _ = KillTimer(hwnd, TIMER_RESET_MODAL);
+                                    if let Ok(mut gst) = shared.state.lock() {
+                                        gst.daily_balance.clear_today();
+                                        gst.stash_cache.clear_today();
+                                        gst.stash_history.clear();
+                                        gst.last_stash = None;
+                                        gst.stash_breakdown.clear();
+                                        gst.last_rows.clear();
+                                        let _ = crate::stash_history::save_daily_balance(&gst.daily_balance);
+                                        let _ = crate::stash_history::save_stash_cache(&gst.stash_cache);
+                                        let _ = crate::stash_history::save_history(&gst.stash_history);
+                                        gst.status_kind = StatusKind::Ready;
+                                        gst.status_text = crate::i18n::tr("Balance diario y caché reiniciados").to_string();
+                                        gst.push_log(crate::i18n::tr("Balance del día y caché reiniciados").to_string());
+                                    }
+                                    let _ = InvalidateRect(hwnd, None, false);
+                                }
                             }
                             40..=43 => {
                                 cancel_capture_if_active();
@@ -1139,6 +1192,12 @@ unsafe extern "system" fn gui_wnd_proc(
             LRESULT(0)
         }
         WM_CHAR => {
+            if (wparam.0 as u32) == 0x1B && RESET_CONFIRM_AT.lock().unwrap().is_some() {
+                *RESET_CONFIRM_AT.lock().unwrap() = None;
+                let _ = KillTimer(hwnd, TIMER_RESET_MODAL);
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             if EDITING_FIELD.lock().unwrap().is_some() {
                 let code = wparam.0 as u32;
                 if code == 8 {
@@ -1177,6 +1236,12 @@ unsafe extern "system" fn gui_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if (wparam.0 as u32) == 0x1B && RESET_CONFIRM_AT.lock().unwrap().is_some() {
+                *RESET_CONFIRM_AT.lock().unwrap() = None;
+                let _ = KillTimer(hwnd, TIMER_RESET_MODAL);
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             if EDITING_FIELD.lock().unwrap().is_some() {
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
@@ -1293,6 +1358,16 @@ unsafe extern "system" fn gui_wnd_proc(
         }
         WM_SIZE => {
             let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_RESET_MODAL {
+                if RESET_CONFIRM_AT.lock().unwrap().is_some() {
+                    let _ = InvalidateRect(hwnd, None, false);
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_RESET_MODAL);
+                }
+            }
             LRESULT(0)
         }
         WM_PAINT => {
@@ -1923,7 +1998,7 @@ unsafe fn paint_gui(hwnd: HWND) {
                 SetTextColor(hdc, rgb(if is_hov_rst { C_TEXT } else { C_TEXT_MUTED }));
                 draw_text_centered(
                     hdc,
-                    crate::i18n::tr("Reset hoy"),
+                    crate::i18n::tr("Reset"),
                     lay.btn_reset_day.0 + 2,
                     lay.btn_reset_day.1,
                     lay.btn_reset_day.2 - 2,
@@ -2654,6 +2729,95 @@ unsafe fn paint_gui(hwnd: HWND) {
     SetTextColor(hdc, rgb(C_TEXT_FAINT));
     draw_text_line(hdc, crate::i18n::tr("PoE 2 en Ventana sin bordes"), SIDEBAR_W + 24, ch - 26, 520, ch - 2);
     draw_text_right(hdc, crate::i18n::tr("Ctrl+Shift+Q salir  |  ExileOracle"), 520, ch - 26, cw - 20, ch - 2);
+
+    // Reset confirmation modal with 10-second countdown
+    if let Some(started) = *RESET_CONFIRM_AT.lock().unwrap() {
+        let elapsed = started.elapsed().as_secs();
+        let rem = RESET_COUNTDOWN_SECS.saturating_sub(elapsed);
+        let ready = rem == 0;
+        let (modal, btn_confirm, btn_cancel) = lay.reset_modal_rects();
+
+        draw_round_box(hdc, modal.0, modal.1, modal.2, modal.3, 12, C_SIDEBAR, C_RED);
+        SelectObject(hdc, font_h2);
+        SetTextColor(hdc, rgb(C_RED));
+        draw_text_centered(
+            hdc,
+            crate::i18n::tr("Esto borrará todo el progreso"),
+            modal.0 + 18,
+            modal.1 + 24,
+            modal.2 - 18,
+            modal.1 + 54,
+        );
+
+        SelectObject(hdc, font_body);
+        SetTextColor(hdc, rgb(if ready { C_GOLD_BRIGHT } else { C_TEXT_MUTED }));
+        let sub_msg = if ready {
+            "Confirmación habilitada.".to_string()
+        } else {
+            format!("Podrás borrar en {rem}s…")
+        };
+        draw_text_centered(hdc, &sub_msg, modal.0 + 18, modal.1 + 60, modal.2 - 18, modal.1 + 88);
+
+        let is_hov_confirm = hover == Some(201);
+        draw_round_box(
+            hdc,
+            btn_confirm.0,
+            btn_confirm.1,
+            btn_confirm.2,
+            btn_confirm.3,
+            8,
+            if !ready {
+                C_INPUT
+            } else if is_hov_confirm {
+                (96, 26, 32)
+            } else {
+                (66, 20, 26)
+            },
+            if !ready {
+                C_BORDER_SUBTLE
+            } else if is_hov_confirm {
+                C_TEXT
+            } else {
+                C_RED
+            },
+        );
+        SelectObject(hdc, font_bold);
+        SetTextColor(hdc, rgb(if ready { C_TEXT } else { C_TEXT_FAINT }));
+        let confirm_lbl = if ready {
+            crate::i18n::tr("Borrar todo").to_string()
+        } else {
+            format!("{} ({rem}s)", crate::i18n::tr("Borrar todo"))
+        };
+        draw_text_centered(
+            hdc,
+            &confirm_lbl,
+            btn_confirm.0 + 4,
+            btn_confirm.1,
+            btn_confirm.2 - 4,
+            btn_confirm.3,
+        );
+
+        let is_hov_cancel = hover == Some(200);
+        draw_round_box(
+            hdc,
+            btn_cancel.0,
+            btn_cancel.1,
+            btn_cancel.2,
+            btn_cancel.3,
+            8,
+            if is_hov_cancel { C_ROW_HOV } else { C_INPUT },
+            if is_hov_cancel { C_GOLD } else { C_BORDER },
+        );
+        SetTextColor(hdc, rgb(C_TEXT));
+        draw_text_centered(
+            hdc,
+            crate::i18n::tr("Cancelar"),
+            btn_cancel.0 + 4,
+            btn_cancel.1,
+            btn_cancel.2 - 4,
+            btn_cancel.3,
+        );
+    }
 
     SelectObject(hdc, old_font);
     let _ = DeleteObject(font_brand);
