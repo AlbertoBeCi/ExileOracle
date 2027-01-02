@@ -1090,6 +1090,7 @@ mod tests {
                     chaos_value: 25.0 / 150.0,
                     exalted_value: 1.0,
                     volume_primary_value: 1000.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "divine".into(),
@@ -1099,6 +1100,7 @@ mod tests {
                     chaos_value: 25.0,
                     exalted_value: 150.0,
                     volume_primary_value: 1000.0,
+                    icon_url: None,
                 },
             ],
         })
@@ -1292,6 +1294,7 @@ mod tests {
                 chaos_value: 12.0,
                 exalted_value: 180.0,
                 volume_primary_value: 50.0,
+                icon_url: None,
             }],
         });
         let raw = vec![RawStashEntry {
@@ -1443,6 +1446,7 @@ mod tests {
                 chaos_value: 12.5,
                 exalted_value: 75.0,
                 volume_primary_value: 500.0,
+                icon_url: None,
             }],
         });
         let raw = vec![
@@ -1544,6 +1548,7 @@ mod tests {
                     chaos_value: 112.5,
                     exalted_value: 675.0,
                     volume_primary_value: 200.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "uncut-skill-gem-19".into(),
@@ -1553,6 +1558,7 @@ mod tests {
                     chaos_value: 1.25,
                     exalted_value: 7.5,
                     volume_primary_value: 500.0,
+                    icon_url: None,
                 },
             ],
         });

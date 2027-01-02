@@ -3604,6 +3604,7 @@ Unidentified";
                 chaos_value: 2.5,
                 exalted_value: 15.0,
                 volume_primary_value: 100.0,
+                icon_url: None,
             }],
         });
         let lp = lookup_local_price(&item, &db).expect("local price");

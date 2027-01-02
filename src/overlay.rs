@@ -957,21 +957,23 @@ unsafe fn paint_stash_overlay(
     SetBkMode(hdc, TRANSPARENT);
     let old_font = SelectObject(hdc, font_badge);
 
-    // Draw per-slot badges on the private Currency Tab directly over each occupied slot
+    // Draw per-slot badges on the private Currency / Essences / Ritual Favours window
     for (bx, by, lbl) in &val.tab_badges {
-        let is_div = lbl.ends_with('d');
+        let is_best = lbl.starts_with('★');
+        let is_div = is_best || lbl.ends_with('d');
+        let hw = if is_best { 28 } else { 22 };
         let bg_b = CreateSolidBrush(if is_div { rgb(46, 38, 16) } else { rgb(14, 24, 18) });
-        let pen_b = CreatePen(PS_SOLID, 1, if is_div { rgb(250, 214, 96) } else { rgb(108, 212, 154) });
+        let pen_b = CreatePen(PS_SOLID, if is_best { 2 } else { 1 }, if is_div { rgb(250, 214, 96) } else { rgb(108, 212, 154) });
         let ob = SelectObject(hdc, bg_b);
         let op = SelectObject(hdc, pen_b);
-        let _ = RoundRect(hdc, bx - 22, by - 9, bx + 22, by + 9, 5, 5);
+        let _ = RoundRect(hdc, bx - hw, by - 9, bx + hw, by + 9, 5, 5);
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
         let _ = DeleteObject(bg_b);
         let _ = DeleteObject(pen_b);
 
         SetTextColor(hdc, if is_div { rgb(255, 226, 128) } else { rgb(168, 236, 196) });
-        let mut br = RECT { left: bx - 22, top: by - 9, right: bx + 22, bottom: by + 9 };
+        let mut br = RECT { left: bx - hw, top: by - 9, right: bx + hw, bottom: by + 9 };
         let mut bw: Vec<u16> = lbl.encode_utf16().collect();
         DrawTextW(hdc, &mut bw, &mut br, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }

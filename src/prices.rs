@@ -54,6 +54,8 @@ pub struct PriceItem {
     pub chaos_value: f64,
     pub exalted_value: f64,
     pub volume_primary_value: f64,
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +140,8 @@ struct ExchangeItemMeta {
     name: String,
     #[serde(default)]
     category: String,
+    #[serde(default)]
+    image: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -533,6 +537,11 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
                 chaos_value: ch_val,
                 exalted_value: ex_val,
                 volume_primary_value: line.volume_primary_value,
+                icon_url: if meta.image.trim().is_empty() {
+                    None
+                } else {
+                    Some(meta.image.trim().to_string())
+                },
             };
 
             match stash_dedup.get(&norm) {
@@ -679,6 +688,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
                     chaos_value: ch_val,
                     exalted_value: ex_val,
                     volume_primary_value: line.listing_count as f64,
+                    icon_url: None,
                 },
             );
         }
@@ -711,6 +721,7 @@ pub fn fetch_and_save(league_cfg: &str, cache_path: &Path) -> Result<PriceCache,
             chaos_value: ch_v,
             exalted_value: ex_v,
             volume_primary_value: 1_000_000.0,
+            icon_url: None,
         };
         if !stash_dedup.contains_key(&knorm) && ex_v > 0.0 {
             stash_dedup.insert(knorm.clone(), baseline.clone());
@@ -783,6 +794,7 @@ mod tests {
                 chaos_value: 0.25,
                 exalted_value: 1.7,
                 volume_primary_value: 50.0,
+                icon_url: None,
             }],
             unique_bases: HashMap::new(),
             stash_items: vec![PriceItem {
@@ -793,6 +805,7 @@ mod tests {
                 chaos_value: 25.0 / 150.0,
                 exalted_value: 1.0,
                 volume_primary_value: 1000.0,
+                icon_url: None,
             }],
         };
         PriceDb::from_cache(cache)

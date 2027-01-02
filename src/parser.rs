@@ -387,6 +387,7 @@ mod tests {
                     chaos_value: 0.25,
                     exalted_value: 1.5,
                     volume_primary_value: 100.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "bauble".into(),
@@ -396,6 +397,7 @@ mod tests {
                     chaos_value: 0.5,
                     exalted_value: 3.0,
                     volume_primary_value: 100.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "regal".into(),
@@ -405,6 +407,7 @@ mod tests {
                     chaos_value: 0.125,
                     exalted_value: 0.75,
                     volume_primary_value: 100.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "exalted".into(),
@@ -414,6 +417,7 @@ mod tests {
                     chaos_value: 0.166,
                     exalted_value: 1.0,
                     volume_primary_value: 1000.0,
+                    icon_url: None,
                 },
             ],
             stash_items: vec![],

@@ -13,6 +13,7 @@ mod overlay;
 mod parser;
 mod price_check_ui;
 mod prices;
+mod ritual_vision;
 mod rumours;
 mod runeshape_items;
 mod stash_api;
@@ -904,6 +905,18 @@ fn main() {
                                     cap.height,
                                     &db_guard,
                                 )
+                            } else if ritual_vision::is_ritual_favours_open(
+                                &ocr_lines,
+                                cap.width,
+                                cap.height,
+                            ) {
+                                ritual_vision::analyze_ritual_favours_bgra(
+                                    &cap.bgra,
+                                    cap.width,
+                                    cap.height,
+                                    &ocr_lines,
+                                    &db_guard,
+                                )
                             } else {
                                 None
                             }
@@ -1002,46 +1015,60 @@ fn main() {
                                 notify_overlay_update();
                             }
 
+                            let is_ritual = val_for_gui.tab_filter == "Ritual Favours";
                             let rates_now = db_ref.read().unwrap().cache.rates.clone();
                             if let Ok(mut gst) = gui_ref.lock() {
-                                let diff = gst
-                                    .stash_cache
-                                    .apply_valuation(&val_for_gui, scan_all_public);
-                                let _ = stash_history::save_stash_cache(&gst.stash_cache);
-                                let cache_copy = gst.stash_cache.clone();
-                                gst.daily_balance.sync_from_cache(&cache_copy);
-                                let _ = stash_history::save_daily_balance(&gst.daily_balance);
-                                stash_history::record_snapshot_from_cache(
-                                    &mut gst.stash_history,
-                                    &cache_copy,
-                                    &diff,
-                                );
-                                let (day_div, _, _, _) = cache_copy.totals();
-                                let merged_val = cache_copy
-                                    .to_combined_valuation(&rates_now, &account_name, &league_now)
-                                    .unwrap_or(val_for_gui);
-                                let merged_breakdown = {
-                                    let db_guard = db_ref.read().unwrap();
-                                    stash_history::compute_category_breakdown(&merged_val, &db_guard)
-                                };
-                                gst.last_stash = Some(merged_val);
-                                gst.stash_breakdown = merged_breakdown;
-                                gst.last_rows = summary_rows;
-                                gst.status_kind = StatusKind::Ready;
-                                if scan_all_public {
+                                if is_ritual {
+                                    gst.last_rows = summary_rows;
+                                    gst.status_kind = StatusKind::Ready;
                                     gst.status_text = format!(
-                                        "Públicas (Trade 2): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                        "Ritual Omens: {} detectados  |  Total: {tot_fmt}",
+                                        val_for_gui.items.len()
                                     );
                                     gst.push_log(format!(
-                                        "Trade 2 públicas ({tab_disp}): {tot_fmt} (hoy {day_div:.2}d)"
+                                        "Ritual Favours: {} omens ({tot_fmt})",
+                                        val_for_gui.items.len()
                                     ));
                                 } else {
-                                    gst.status_text = format!(
-                                        "Alijo local ({tab_disp}): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                    let diff = gst
+                                        .stash_cache
+                                        .apply_valuation(&val_for_gui, scan_all_public);
+                                    let _ = stash_history::save_stash_cache(&gst.stash_cache);
+                                    let cache_copy = gst.stash_cache.clone();
+                                    gst.daily_balance.sync_from_cache(&cache_copy);
+                                    let _ = stash_history::save_daily_balance(&gst.daily_balance);
+                                    stash_history::record_snapshot_from_cache(
+                                        &mut gst.stash_history,
+                                        &cache_copy,
+                                        &diff,
                                     );
-                                    gst.push_log(format!(
-                                        "Alijo local \"{tab_disp}\": {tot_fmt} (hoy {day_div:.2}d)"
-                                    ));
+                                    let (day_div, _, _, _) = cache_copy.totals();
+                                    let merged_val = cache_copy
+                                        .to_combined_valuation(&rates_now, &account_name, &league_now)
+                                        .unwrap_or(val_for_gui);
+                                    let merged_breakdown = {
+                                        let db_guard = db_ref.read().unwrap();
+                                        stash_history::compute_category_breakdown(&merged_val, &db_guard)
+                                    };
+                                    gst.last_stash = Some(merged_val);
+                                    gst.stash_breakdown = merged_breakdown;
+                                    gst.last_rows = summary_rows;
+                                    gst.status_kind = StatusKind::Ready;
+                                    if scan_all_public {
+                                        gst.status_text = format!(
+                                            "Públicas (Trade 2): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                        );
+                                        gst.push_log(format!(
+                                            "Trade 2 públicas ({tab_disp}): {tot_fmt} (hoy {day_div:.2}d)"
+                                        ));
+                                    } else {
+                                        gst.status_text = format!(
+                                            "Alijo local ({tab_disp}): {tot_fmt}  |  Hoy: {day_div:.2} div"
+                                        );
+                                        gst.push_log(format!(
+                                            "Alijo local \"{tab_disp}\": {tot_fmt} (hoy {day_div:.2}d)"
+                                        ));
+                                    }
                                 }
                             }
                             if scan_all_public {

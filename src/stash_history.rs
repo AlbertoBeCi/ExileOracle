@@ -811,6 +811,7 @@ mod tests {
                     chaos_value: 20.0,
                     exalted_value: 300.0,
                     volume_primary_value: 100.0,
+                    icon_url: None,
                 },
                 PriceItem {
                     id: "u".into(),
@@ -820,6 +821,7 @@ mod tests {
                     chaos_value: 40.0,
                     exalted_value: 600.0,
                     volume_primary_value: 10.0,
+                    icon_url: None,
                 },
             ],
         });
