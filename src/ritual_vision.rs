@@ -98,10 +98,13 @@ pub fn decode_image_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, pixels))
 }
 
-/// Extracts an L2-normalized `[r, g, b, edge]` descriptor of size `FEAT_SZ x FEAT_SZ`
-/// from a BGRA region `(rx, ry, rw, rh)`.
+/// Extracts an L2-normalized descriptor combining:
+/// 1) `FEAT_SZ x FEAT_SZ` auto-exposure-normalized RGB + edge magnitudes
+/// 2) `3 x 3` spatial color-chroma `[r-g, g-b, r-b]` weighted at 1.4x to separate
+///    similar-silhouette Omens of different colors (yellow/blue/purple/red/green/dark).
 fn extract_feature(bgra: &[u8], w: u32, h: u32, rx: i32, ry: i32, rw: i32, rh: i32, ignore_transparent: bool) -> Vec<f32> {
     let mut rgb_grid = vec![[0.0f32; 3]; FEAT_SZ * FEAT_SZ];
+    let mut lumas = Vec::with_capacity(FEAT_SZ * FEAT_SZ);
     for gy in 0..FEAT_SZ {
         for gx in 0..FEAT_SZ {
             let sx = rx + ((gx as f32 + 0.5) / FEAT_SZ as f32 * rw as f32) as i32;
@@ -114,13 +117,27 @@ fn extract_feature(bgra: &[u8], w: u32, h: u32, rx: i32, ry: i32, rw: i32, rh: i
                     1.0
                 };
                 if a > 0.08 {
-                    rgb_grid[gy * FEAT_SZ + gx] = [
+                    let c = [
                         bgra[idx + 2] as f32,
                         bgra[idx + 1] as f32,
                         bgra[idx] as f32,
                     ];
+                    lumas.push(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]);
+                    rgb_grid[gy * FEAT_SZ + gx] = c;
                 }
             }
+        }
+    }
+
+    // Loop 4: Auto-exposure compensation so dimmed/unaffordable Omens match bright reference icons
+    if !lumas.is_empty() {
+        lumas.sort_by(|a, b| a.total_cmp(b));
+        let p90 = lumas[(lumas.len() * 9) / 10].max(28.0);
+        let gain = (200.0 / p90).clamp(0.8, 3.2);
+        for c in &mut rgb_grid {
+            c[0] = (c[0] * gain).min(255.0);
+            c[1] = (c[1] * gain).min(255.0);
+            c[2] = (c[2] * gain).min(255.0);
         }
     }
 
@@ -136,7 +153,7 @@ fn extract_feature(bgra: &[u8], w: u32, h: u32, rx: i32, ry: i32, rw: i32, rh: i
     mean[1] /= n;
     mean[2] /= n;
 
-    let mut feat = Vec::with_capacity(FEAT_SZ * FEAT_SZ * 4);
+    let mut feat = Vec::with_capacity(FEAT_SZ * FEAT_SZ * 4 + 27);
     let mut norm_sq = 0.0f32;
     for gy in 0..FEAT_SZ {
         for gx in 0..FEAT_SZ {
@@ -164,6 +181,30 @@ fn extract_feature(bgra: &[u8], w: u32, h: u32, rx: i32, ry: i32, rw: i32, rh: i
             }
         }
     }
+
+    // Loop 3: 3x3 spatial chroma descriptor [r-g, g-b, r-b]
+    let block = FEAT_SZ / 3;
+    for by in 0..3 {
+        for bx in 0..3 {
+            let mut crg = 0.0f32;
+            let mut cgb = 0.0f32;
+            let mut crb = 0.0f32;
+            for dy in 0..block {
+                for dx in 0..block {
+                    let c = rgb_grid[(by * block + dy) * FEAT_SZ + (bx * block + dx)];
+                    crg += c[0] - c[1];
+                    cgb += c[1] - c[2];
+                    crb += c[0] - c[2];
+                }
+            }
+            let scale = 1.6 / (block * block) as f32;
+            for v in [crg * scale, cgb * scale, crb * scale] {
+                feat.push(v);
+                norm_sq += v * v;
+            }
+        }
+    }
+
     let norm = norm_sq.sqrt().max(1e-6);
     for v in &mut feat {
         *v /= norm;
@@ -300,12 +341,12 @@ fn locate_ritual_grid(bgra: &[u8], width: u32, height: u32, ocr_lines: &[OcrLine
         .unwrap_or(wf * 0.5);
 
     // Estimate cell size from vertical landmarks
-    let cell_s = if let (Some(fav), Some(off)) = (favours, offer) {
+    let mut cell_s = if let (Some(fav), Some(off)) = (favours, offer) {
         let span = (off.y - fav.y) as f32;
         (span / 12.52).clamp(28.0, hf * 0.09)
     } else if let (Some(fav), Some(trib)) = (favours, tribute) {
         let dy = (trib.y - fav.y) as f32;
-        (dy / 1.18).clamp(28.0, hf * 0.085)
+        (dy / 1.22).clamp(28.0, hf * 0.085)
     } else {
         (hf * 0.077).clamp(28.0, 96.0)
     };
@@ -334,6 +375,34 @@ fn locate_ritual_grid(bgra: &[u8], width: u32, height: u32, ocr_lines: &[OcrLine
         hf * 0.175
     };
 
+    // Refine cell_s using the actual Col-0 left item border when `offer` is missing,
+    // or keep `span / 12.52` which is exact when both `favours` and `offer` are present.
+    if offer.is_none() {
+        let approx_x0 = (center_x - cell_s * 5.5).max(0.0) as i32;
+        let scan_l = (approx_x0 - (cell_s * 0.5) as i32).max((hf * 0.036) as i32);
+        let scan_r = (approx_x0 + (cell_s * 0.5) as i32).min(width as i32 - 2);
+        let y_a = (grid_y0 + cell_s * 0.5) as i32;
+        let y_b = (grid_y0 + cell_s * 7.5).min(hf - 4.0) as i32;
+        for x in scan_l..=scan_r {
+            let mut border_hits = 0;
+            let mut y = y_a;
+            while y <= y_b {
+                let (r, g, b) = px_rgb(bgra, width, height, x, y);
+                if (r > 90 && g < 55 && b < 55) || (b > 95 && r < 60) || (r > 130 && g > 100 && b < 70) {
+                    border_hits += 1;
+                }
+                y += 4;
+            }
+            if border_hits >= 14 {
+                let refined = (center_x - x as f32) / 5.5;
+                if refined >= 28.0 && refined <= hf * 0.082 {
+                    cell_s = refined;
+                }
+                break;
+            }
+        }
+    }
+
     let grid_w = cell_s * GRID_COLS as f32;
     let grid_x0 = (center_x - grid_w * 0.5).clamp(0.0, (wf - grid_w).max(0.0));
     Some((grid_x0, grid_y0, cell_s, cell_s))
@@ -357,29 +426,32 @@ fn is_omen_candidate_cell(bgra: &[u8], w: u32, h: u32, cx0: i32, cy0: i32, cw: i
         return false; // empty grid slot
     }
 
-    // Check top-left stack digit (`1` is bright white/off-white in top-left 28%x32%)
-    let mut top_left_bright = 0u32;
-    for py in (cy0 + 2)..(cy0 + (ch * 32) / 100) {
-        for px in (cx0 + 2)..(cx0 + (cw * 28) / 100) {
+    // Loop 2: Strict 1x1 Omen checks (tuned for both lit and dimmed/unaffordable Omens):
+    // 1) White/grey stack digit `1` in top-left (neutral chroma, bright luma)
+    let mut top_left_white = 0u32;
+    for py in (cy0 + 2)..(cy0 + (ch * 30) / 100) {
+        for px in (cx0 + 2)..(cx0 + (cw * 26) / 100) {
             let (r, g, b) = px_rgb(bgra, w, h, px, py);
-            if r > 110 && g > 110 && b > 110 {
-                top_left_bright += 1;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            if max_c > 98 && (max_c - min_c) < 46 {
+                top_left_white += 1;
             }
         }
     }
 
-    // Check bottom-right Ritual emblem (gold or dimmed silver circle in bottom-right 36%x36%)
-    let mut bot_right_bright = 0u32;
-    for py in (cy0 + (ch * 62) / 100)..(cy0 + ch - 2) {
-        for px in (cx0 + (cw * 62) / 100)..(cx0 + cw - 2) {
+    // 2) Bottom-right Ritual emblem (gold or dimmed silver circle in bottom-right 34%x34%)
+    let mut bot_right_emblem = 0u32;
+    for py in (cy0 + (ch * 64) / 100)..(cy0 + ch - 2) {
+        for px in (cx0 + (cw * 64) / 100)..(cx0 + cw - 2) {
             let (r, g, b) = px_rgb(bgra, w, h, px, py);
-            if r > 72 && g > 64 && b > 44 {
-                bot_right_bright += 1;
+            if r > 65 && g > 58 && b > 38 {
+                bot_right_emblem += 1;
             }
         }
     }
 
-    top_left_bright >= 3 && bot_right_bright >= 6
+    top_left_white >= 4 && bot_right_emblem >= 6
 }
 
 fn format_chaos_badge(chaos: f64, _div: f64, is_best: bool) -> String {
@@ -451,7 +523,7 @@ pub fn analyze_ritual_favours_bgra(
                     best_name = Some(tpl.name.as_str());
                 }
             }
-            if best_sim < 0.28 {
+            if best_sim < 0.30 {
                 continue;
             }
             if let Some(name) = best_name {

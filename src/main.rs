@@ -1140,6 +1140,68 @@ fn main() {
                     }
                 };
 
+                if scan_mode == "ritual" {
+                    let ritual_val = {
+                        let db_guard = db_ref.read().unwrap();
+                        ritual_vision::analyze_ritual_favours_bgra(
+                            &cap.bgra,
+                            cap.width,
+                            cap.height,
+                            &lines,
+                            &db_guard,
+                        )
+                    };
+                    if let Some(val) = ritual_val {
+                        let max_cha = val
+                            .items
+                            .iter()
+                            .map(|i| i.total_cha)
+                            .fold(0.0f64, f64::max);
+                        let mut summary_rows: Vec<String> = val
+                            .items
+                            .iter()
+                            .map(|it| {
+                                let is_best = max_cha > 0.01 && (it.total_cha - max_cha).abs() < 1e-6;
+                                let tag = if is_best { "[BEST] " } else { "" };
+                                format!("{tag}{} -> {:.1}c", it.name, it.total_cha)
+                            })
+                            .collect();
+                        summary_rows.sort_by(|a, b| b.starts_with("[BEST]").cmp(&a.starts_with("[BEST]")));
+                        let n_omens = val.items.len();
+                        let tot_fmt = val.total_formatted();
+                        pinned_until_click = true;
+                        pinned_is_temple = false;
+                        pinned_at = Instant::now();
+                        prev_input_down = capture::is_dismiss_input_down();
+
+                        if let Ok(mut st) = state_ref.lock() {
+                            st.panel = None;
+                            st.temple = None;
+                            st.stash = Some(val);
+                            st.pinned = true;
+                        }
+                        notify_overlay_update();
+                        if let Ok(mut gst) = gui_ref.lock() {
+                            gst.last_rows = summary_rows;
+                            gst.status_kind = StatusKind::Ready;
+                            gst.status_text = format!(
+                                "Ritual Omens: {n_omens} detectados  |  Total: {tot_fmt}"
+                            );
+                            gst.push_log(format!("Ritual Favours: {n_omens} omens ({tot_fmt})"));
+                        }
+                        crate::gui::notify_gui_update();
+                    } else {
+                        pinned_until_click = false;
+                        set_status_and_log(
+                            &gui_ref,
+                            StatusKind::Error,
+                            "No se detectó la ventana Favours de Ritual",
+                            Some("F7: Ritual Favours no encontrado en pantalla".to_string()),
+                        );
+                    }
+                    continue;
+                }
+
                 if scan_mode == "temple" {
                     if temple_vision::is_temple_console(&lines) {
                         if let Some(plan) =

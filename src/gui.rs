@@ -47,6 +47,7 @@ enum ActiveView {
     Runes,
     Temple,
     Rumours,
+    Ritual,
     Settings,
 }
 
@@ -131,13 +132,14 @@ pub fn reset_tab_filter() {
     TAB_FILTER.lock().unwrap().clear();
 }
 
-// Sidebar navigation rects (hit IDs 100..=105)
+// Sidebar navigation rects (hit IDs 100..=106)
 const NAV_ITEMS: &[(usize, ActiveView, &str, (i32, i32, i32, i32))] = &[
     (100, ActiveView::Home, "Inicio", (10, 86, 182, 124)),
     (101, ActiveView::Stash, "Alijo", (10, 130, 182, 168)),
     (102, ActiveView::Runes, "Runas", (10, 174, 182, 212)),
     (103, ActiveView::Temple, "Templo", (10, 218, 182, 256)),
     (104, ActiveView::Rumours, "Rumores", (10, 262, 182, 300)),
+    (106, ActiveView::Ritual, "Ritual", (10, 306, 182, 344)),
     (105, ActiveView::Settings, "Ajustes", (10, 584, 182, 622)),
 ];
 
@@ -407,6 +409,17 @@ unsafe fn draw_nav_icon(
                 let _ = LineTo(hdc, cx + 5, cy + dy);
             }
         }
+        ActiveView::Ritual => {
+            // Ritual altar ring + vertical pillar
+            let _ = Ellipse(hdc, cx - 5, cy - 5, cx + 5, cy + 5);
+            let inner = CreateSolidBrush(rgb(cutout_bg));
+            let old_i = SelectObject(hdc, inner);
+            let _ = Ellipse(hdc, cx - 3, cy - 3, cx + 3, cy + 3);
+            SelectObject(hdc, old_i);
+            let _ = DeleteObject(inner);
+            let _ = MoveToEx(hdc, cx, cy - 6, None);
+            let _ = LineTo(hdc, cx, cy + 6);
+        }
         ActiveView::Settings => {
             // Minimal ring gear dot
             let _ = Ellipse(hdc, cx - 5, cy - 5, cx + 5, cy + 5);
@@ -460,6 +473,7 @@ pub fn create_gui_window(shared: GuiShared) -> Result<(), String> {
     *ACTIVE_VIEW.lock().unwrap() = match init_mode.as_str() {
         "temple" => ActiveView::Temple,
         "expedition" => ActiveView::Runes,
+        "ritual" => ActiveView::Ritual,
         _ => ActiveView::Stash,
     };
 
@@ -1164,7 +1178,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                 *MAIN_SCROLL.lock().unwrap() = 0;
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
-                            100..=105 => {
+                            100..=106 => {
                                 cancel_capture_if_active();
                                 let next_view = NAV_ITEMS
                                     .iter()
@@ -1177,6 +1191,7 @@ unsafe extern "system" fn gui_wnd_proc(
                                     ActiveView::Stash => switch_scan_mode(shared, "stash"),
                                     ActiveView::Runes => switch_scan_mode(shared, "expedition"),
                                     ActiveView::Temple => switch_scan_mode(shared, "temple"),
+                                    ActiveView::Ritual => switch_scan_mode(shared, "ritual"),
                                     _ => {}
                                 }
                                 let _ = InvalidateRect(hwnd, None, false);
@@ -1575,6 +1590,7 @@ unsafe fn paint_gui(hwnd: HWND) {
         let is_hov = hover == Some(id);
         let (acc, fill) = match view {
             ActiveView::Temple | ActiveView::Runes => (C_CYAN, C_CYAN_FILL),
+            ActiveView::Ritual => (C_GOLD, C_GOLD_FILL),
             ActiveView::Stash if !crate::theme::is_exile_oracle_style() => (C_JADE, C_JADE_FILL),
             _ => (C_GOLD, C_GOLD_FILL),
         };
@@ -1624,6 +1640,7 @@ unsafe fn paint_gui(hwnd: HWND) {
         ActiveView::Runes => "Expedition · Runeshape",
         ActiveView::Temple => "Templo Vaal · Atziri",
         ActiveView::Rumours => "Rumores Expedition 1.0",
+        ActiveView::Ritual => "Ritual · Omens",
         ActiveView::Settings => "Ajustes y atajos",
     });
     let page_accent = match active_view {
@@ -1657,6 +1674,7 @@ unsafe fn paint_gui(hwnd: HWND) {
     let scan_lbl = match active_view {
         ActiveView::Temple => crate::i18n::format_scan_btn(1, &hk.scan),
         ActiveView::Runes => crate::i18n::format_scan_btn(2, &hk.scan),
+        ActiveView::Ritual => crate::i18n::format_scan_btn(3, &hk.scan),
         _ => crate::i18n::format_scan_btn(0, &hk.scan),
     };
     SelectObject(hdc, font_bold);
@@ -2339,6 +2357,37 @@ unsafe fn paint_gui(hwnd: HWND) {
                     y += 58;
                 }
                 draw_scrollbar(hdc, lay.rx - 18, 138, ch - 46, total, lay.guide_visible, scroll, C_CYAN);
+            }
+            ActiveView::Ritual => {
+                draw_round_box(hdc, SIDEBAR_W + 24, 82, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
+                SelectObject(hdc, font_h2);
+                SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                draw_text_line(hdc, crate::i18n::tr("Último escaneo · Ritual Favours (Omens)"), SIDEBAR_W + 42, 96, lay.rx - 18, 120);
+                draw_hline(hdc, SIDEBAR_W + 42, lay.rx - 18, 124, C_BORDER_SUBTLE, 1);
+                let mut y = 138;
+                if st.last_rows.is_empty() {
+                    SelectObject(hdc, font_body);
+                    SetTextColor(hdc, rgb(C_TEXT_MUTED));
+                    draw_text_line(hdc, crate::i18n::tr("Abre Favours en Ritual (PoE 2) y pulsa F7 para valorar los Omens."), SIDEBAR_W + 42, y, lay.rx - 18, y + 24);
+                } else {
+                    for line in st.last_rows.iter().take(16) {
+                        let is_best = line.contains("[BEST]");
+                        if is_best {
+                            draw_round_box(hdc, SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22, 4, C_GOLD_FILL, C_GOLD);
+                            SelectObject(hdc, font_small);
+                            SetTextColor(hdc, rgb(C_GOLD_BRIGHT));
+                            draw_text_centered(hdc, "BEST", SIDEBAR_W + 42, y + 2, SIDEBAR_W + 88, y + 22);
+                            SelectObject(hdc, font_bold);
+                            SetTextColor(hdc, rgb(C_TEXT));
+                            draw_text_line(hdc, &line.replace("[BEST]", "").trim().to_string(), SIDEBAR_W + 98, y, lay.rx - 18, y + 24);
+                        } else {
+                            SelectObject(hdc, font_body);
+                            SetTextColor(hdc, rgb(C_TEXT_SOFT));
+                            draw_text_line(hdc, line, SIDEBAR_W + 42, y, lay.rx - 18, y + 24);
+                        }
+                        y += 28;
+                    }
+                }
             }
             ActiveView::Rumours => {
                 draw_round_box(hdc, SIDEBAR_W + 24, 82, lay.rx, ch - 34, 9, C_CARD, C_BORDER_SUBTLE);
