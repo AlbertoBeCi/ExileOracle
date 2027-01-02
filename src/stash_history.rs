@@ -117,11 +117,7 @@ pub fn stash_cache_path() -> PathBuf {
 pub fn load_stash_cache() -> StashCache {
     if let Ok(raw) = fs::read_to_string(stash_cache_path()) {
         if let Ok(mut c) = serde_json::from_str::<StashCache>(&raw) {
-            let today = DailyBalance::today_key();
-            if c.date_key != today {
-                c.date_key = today;
-                c.tabs.clear();
-            }
+            c.date_key = DailyBalance::today_key();
             return c;
         }
     }
@@ -196,11 +192,7 @@ fn is_essences_tab_items(items: &[&crate::stash_api::StashItem], label: &str) ->
 
 impl StashCache {
     pub fn ensure_today(&mut self) {
-        let today = DailyBalance::today_key();
-        if self.date_key != today {
-            self.date_key = today;
-            self.tabs.clear();
-        }
+        self.date_key = DailyBalance::today_key();
     }
 
     pub fn clear_today(&mut self) {
@@ -999,5 +991,65 @@ mod tests {
         let diff = cache.apply_valuation(&pub_val2, true);
         assert!((diff.delta_div - 4.0).abs() < 1e-6);
         assert!(diff.top_deltas.iter().any(|s| s.contains("+4 Divine Orb")));
+    }
+
+    #[test]
+    fn test_stash_cache_persists_across_midnight_and_updates_single_tab() {
+        let mut cache = StashCache {
+            date_key: "1999-01-01".to_string(),
+            tabs: HashMap::new(),
+        };
+        cache.tabs.insert(
+            "tab:currency".to_string(),
+            CachedTab {
+                tab_key: "tab:currency".to_string(),
+                label: "Currency".to_string(),
+                source: "ocr".to_string(),
+                total_div: 50.0,
+                total_ex: 15000.0,
+                total_cha: 1000.0,
+                item_count: 1,
+                updated_unix: 1000,
+                items: vec![CachedItem {
+                    name: "Divine Orb".to_string(),
+                    qty: 50,
+                    total_div: 50.0,
+                    rarity: String::new(),
+                }],
+            },
+        );
+        let ess = StashValuation {
+            account_name: String::new(),
+            tab_filter: "Essences (privada)".to_string(),
+            league: "Standard".to_string(),
+            items: vec![StashItem {
+                listing_id: String::new(),
+                name: "Greater Essence of Torment".to_string(),
+                base_type: String::new(),
+                rarity: "Currency".to_string(),
+                stack_size: 2,
+                stash_name: "Essences (privada)".to_string(),
+                x: 0,
+                y: 0,
+                has_price: true,
+                total_div: 1.5,
+                total_ex: 450.0,
+                total_cha: 30.0,
+            }],
+            total_div: 1.5,
+            total_ex: 450.0,
+            total_cha: 30.0,
+            priced_count: 1,
+            unpriced_count: 0,
+            rare_count: 0,
+            total_account_unpriced: 0,
+            truncated: false,
+            tab_badges: vec![],
+        };
+        let diff = cache.apply_valuation(&ess, false);
+        assert!(cache.tabs.contains_key("tab:currency"));
+        assert!(cache.tabs.contains_key("tab:essences"));
+        assert!((cache.totals().0 - 51.5).abs() < 1e-6);
+        assert!((diff.delta_div - 1.5).abs() < 1e-6);
     }
 }
