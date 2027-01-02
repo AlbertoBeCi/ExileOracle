@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const GRID_COLS: usize = 11;
+const GRID_COLS: usize = 12;
 const GRID_ROWS: usize = 10;
 const FEAT_SZ: usize = 24;
 
@@ -340,32 +340,32 @@ fn locate_ritual_grid(bgra: &[u8], width: u32, height: u32, ocr_lines: &[OcrLine
         .or_else(|| favours.map(|l| l.x as f32 + l.width as f32 * 0.5))
         .unwrap_or(wf * 0.5);
 
-    // Estimate cell size from vertical landmarks
-    let mut cell_s = if let (Some(fav), Some(off)) = (favours, offer) {
+    // Estimate cell size from vertical landmarks (12x10 grid)
+    let cell_s = if let (Some(fav), Some(off)) = (favours, offer) {
         let span = (off.y - fav.y) as f32;
-        (span / 12.52).clamp(28.0, hf * 0.09)
+        (span / 13.65).clamp(28.0, hf * 0.085)
     } else if let (Some(fav), Some(trib)) = (favours, tribute) {
         let dy = (trib.y - fav.y) as f32;
-        (dy / 1.22).clamp(28.0, hf * 0.085)
+        (dy / 1.35).clamp(hf * 0.068, hf * 0.074)
     } else {
-        (hf * 0.077).clamp(28.0, 96.0)
+        (hf * 0.0715).clamp(28.0, 96.0)
     };
 
     let grid_y0 = if let Some(trib) = tribute {
         // Refine top edge by scanning down from tribute bottom for the dark grid interior
-        let scan_start = (trib.y + trib.height + (cell_s * 0.25) as i32).max(0);
-        let scan_end = (scan_start + (cell_s * 1.1) as i32).min(height as i32 - 20);
-        let mut found_y = trib.y as f32 + trib.height as f32 + cell_s * 0.48;
+        let scan_start = (trib.y + trib.height + (cell_s * 0.35) as i32).max(0);
+        let scan_end = (scan_start + (cell_s * 0.8) as i32).min(height as i32 - 20);
+        let mut found_y = trib.y as f32 + trib.height as f32 + cell_s * 0.45;
         for y in scan_start..scan_end {
             let mut dark = 0;
             for k in 0..8 {
                 let sx = (center_x + (k as f32 - 3.5) * cell_s * 0.8) as i32;
                 let (r, g, b) = px_rgb(bgra, width, height, sx, y + 6);
-                if r < 24 && g < 24 && b < 28 {
+                if r < 22 && g < 22 && b < 26 {
                     dark += 1;
                 }
             }
-            if dark >= 5 {
+            if dark >= 6 {
                 found_y = y as f32;
                 break;
             }
@@ -374,34 +374,6 @@ fn locate_ritual_grid(bgra: &[u8], width: u32, height: u32, ocr_lines: &[OcrLine
     } else {
         hf * 0.175
     };
-
-    // Refine cell_s using the actual Col-0 left item border when `offer` is missing,
-    // or keep `span / 12.52` which is exact when both `favours` and `offer` are present.
-    if offer.is_none() {
-        let approx_x0 = (center_x - cell_s * 5.5).max(0.0) as i32;
-        let scan_l = (approx_x0 - (cell_s * 0.5) as i32).max((hf * 0.036) as i32);
-        let scan_r = (approx_x0 + (cell_s * 0.5) as i32).min(width as i32 - 2);
-        let y_a = (grid_y0 + cell_s * 0.5) as i32;
-        let y_b = (grid_y0 + cell_s * 7.5).min(hf - 4.0) as i32;
-        for x in scan_l..=scan_r {
-            let mut border_hits = 0;
-            let mut y = y_a;
-            while y <= y_b {
-                let (r, g, b) = px_rgb(bgra, width, height, x, y);
-                if (r > 90 && g < 55 && b < 55) || (b > 95 && r < 60) || (r > 130 && g > 100 && b < 70) {
-                    border_hits += 1;
-                }
-                y += 4;
-            }
-            if border_hits >= 14 {
-                let refined = (center_x - x as f32) / 5.5;
-                if refined >= 28.0 && refined <= hf * 0.082 {
-                    cell_s = refined;
-                }
-                break;
-            }
-        }
-    }
 
     let grid_w = cell_s * GRID_COLS as f32;
     let grid_x0 = (center_x - grid_w * 0.5).clamp(0.0, (wf - grid_w).max(0.0));
@@ -426,18 +398,27 @@ fn is_omen_candidate_cell(bgra: &[u8], w: u32, h: u32, cx0: i32, cy0: i32, cw: i
         return false; // empty grid slot
     }
 
-    // Loop 2: Strict 1x1 Omen checks (tuned for both lit and dimmed/unaffordable Omens):
-    // 1) White/grey stack digit `1` in top-left (neutral chroma, bright luma)
+    // Strict 1x1 Omen checks (tuned for both lit and dimmed/unaffordable Omens,
+    // while rejecting 2x2/2x3 armor/helmet cells that lack a crisp `1` on dark corner):
+    // 1) Crisp white `1` stack digit on dark background in top-left corner
     let mut top_left_white = 0u32;
-    for py in (cy0 + 2)..(cy0 + (ch * 30) / 100) {
-        for px in (cx0 + 2)..(cx0 + (cw * 26) / 100) {
+    let mut top_left_dark = 0u32;
+    let mut top_left_tot = 0u32;
+    for py in (cy0 + 2)..(cy0 + (ch * 28) / 100) {
+        for px in (cx0 + 2)..(cx0 + (cw * 25) / 100) {
             let (r, g, b) = px_rgb(bgra, w, h, px, py);
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
-            if max_c > 98 && (max_c - min_c) < 46 {
+            if max_c > 138 && (max_c - min_c) < 38 {
                 top_left_white += 1;
+            } else if max_c < 55 {
+                top_left_dark += 1;
             }
+            top_left_tot += 1;
         }
+    }
+    if top_left_tot == 0 || top_left_white < 3 || (top_left_dark as f32 / top_left_tot as f32) < 0.25 {
+        return false;
     }
 
     // 2) Bottom-right Ritual emblem (gold or dimmed silver circle in bottom-right 34%x34%)
@@ -445,13 +426,13 @@ fn is_omen_candidate_cell(bgra: &[u8], w: u32, h: u32, cx0: i32, cy0: i32, cw: i
     for py in (cy0 + (ch * 64) / 100)..(cy0 + ch - 2) {
         for px in (cx0 + (cw * 64) / 100)..(cx0 + cw - 2) {
             let (r, g, b) = px_rgb(bgra, w, h, px, py);
-            if r > 65 && g > 58 && b > 38 {
+            if r > 68 && g > 60 && b > 40 {
                 bot_right_emblem += 1;
             }
         }
     }
 
-    top_left_white >= 4 && bot_right_emblem >= 6
+    bot_right_emblem >= 7
 }
 
 fn format_chaos_badge(chaos: f64, _div: f64, is_best: bool) -> String {
@@ -531,7 +512,7 @@ pub fn analyze_ritual_favours_bgra(
                     found.push(DetectedOmen {
                         name: p.name.clone(),
                         bx: x0 + w_i / 2,
-                        by: (y0 - 4).max(4),
+                        by: (y0 + 2).max(4),
                         chaos: p.chaos_value,
                         div: p.divine_value,
                         ex: p.exalted_value,
